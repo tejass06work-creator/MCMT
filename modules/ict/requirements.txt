@@ -1,0 +1,6 @@
+scipy #hungarian algorithm(optimization module)
+networkx #
+# TensorRT's Python package requires a supported NVIDIA/Linux environment.
+tensorrt; platform_system == "Linux" and platform_machine == "x86_64"
+numpy
+httpx

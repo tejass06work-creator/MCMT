@@ -1,0 +1,64 @@
+{
+  "version": 1,
+  "cameras": [
+    {
+      "id": "Sir_MV_Block",
+      "location": {
+        "x": 0.0,
+        "y": 0.0
+      }
+    },
+    {
+      "id": "BSN_Block",
+      "location": {
+        "x": 35.0,
+        "y": 0.0
+      }
+    },
+    {
+      "id": "CV_Raman_Block",
+      "location": {
+        "x": 35.0,
+        "y": 28.0
+      }
+    }
+  ],
+  "connections": [
+    {
+      "from": "Sir_MV_Block",
+      "to": "BSN_Block",
+      "min_transition_seconds": 40.0,
+      "max_transition_seconds": 120.0
+    },
+    {
+      "from": "BSN_Block",
+      "to": "Sir_MV_Block",
+      "min_transition_seconds": 40.0,
+      "max_transition_seconds": 120.0
+    },
+    {
+      "from": "BSN_Block",
+      "to": "CV_Raman_Block",
+      "min_transition_seconds": 40.0,
+      "max_transition_seconds": 120.0
+    },
+    {
+      "from": "CV_Raman_Block",
+      "to": "BSN_Block",
+      "min_transition_seconds": 40.0,
+      "max_transition_seconds": 120.0
+    },
+    {
+      "from": "CV_Raman_Block",
+      "to": "Sir_MV_Block",
+      "min_transition_seconds": 45.0,
+      "max_transition_seconds": 150.0
+    },
+    {
+      "from": "Sir_MV_Block",
+      "to": "CV_Raman_Block",
+      "min_transition_seconds": 45.0,
+      "max_transition_seconds": 150.0
+    }
+  ]
+}
