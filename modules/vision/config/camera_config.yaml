@@ -1,0 +1,18 @@
+camera:
+  camera_id: "Cam_01_Classroom_Entrance"
+  # Use 0 for your laptop/webcam, or put the path to a test video: "test_video.mp4"
+  source: 0
+  frame_skip: 3
+  resize_dims: [640, 640]
+
+models:
+  yolo_weights: "weights/yolov8m.pt"
+  osnet_name: "osnet_x1_0"
+  osnet_weights: "weights/osnet_x1_0.pth"
+  confidence_threshold: 0.5
+  nms_threshold: 0.45
+  reid_interval: 10
+
+backend:
+  # Tejas's FastAPI endpoint contract
+  update_url: "http://localhost:8000/api/v1/tracking/update"
