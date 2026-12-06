@@ -1,0 +1,75 @@
+{
+  "benchmark": {
+    "batch_size": 32,
+    "measured_runs": 30,
+    "measurements": [
+      {
+        "average_latency_ms": 0.006343033328448655,
+        "backend": "PyTorch CPU",
+        "median_latency_ms": 0.006271000074775657,
+        "reason": null,
+        "status": "measured",
+        "throughput_samples_per_second": 5044904.912682586
+      },
+      {
+        "average_latency_ms": null,
+        "backend": "PyTorch MPS",
+        "median_latency_ms": null,
+        "reason": "torch.backends.mps.is_available() returned False.",
+        "status": "unavailable",
+        "throughput_samples_per_second": null
+      },
+      {
+        "average_latency_ms": 0.0044180334043630864,
+        "backend": "ONNX Runtime CPUExecutionProvider",
+        "median_latency_ms": 0.004250499841873534,
+        "reason": null,
+        "status": "measured",
+        "throughput_samples_per_second": 7243041.659304338
+      }
+    ],
+    "methodology": "Warmup calls are excluded. Each measured call is timed with time.perf_counter; MPS is synchronized after each call. Throughput is batch samples divided by mean call duration.",
+    "warmup_runs": 5
+  },
+  "model_path": "/Users/abhishekshebbar/Desktop/MiniProject/ict_and_optimization/artifacts/optimization/synthetic_mlp.onnx",
+  "model_size_bytes": 1465,
+  "numerical_comparison": {
+    "atol": 1e-05,
+    "execution_providers": [
+      "CPUExecutionProvider"
+    ],
+    "max_absolute_difference": 8.568167686462402e-08,
+    "mean_absolute_difference": 1.6705598682165146e-08,
+    "passed": true,
+    "rtol": 0.0001
+  },
+  "structural_validation": {
+    "input_names": [
+      "features"
+    ],
+    "input_shapes": [
+      [
+        "batch_size",
+        8
+      ]
+    ],
+    "opset_version": 18,
+    "output_names": [
+      "scores"
+    ],
+    "output_shapes": [
+      [
+        "batch_size",
+        4
+      ]
+    ],
+    "path": "/Users/abhishekshebbar/Desktop/MiniProject/ict_and_optimization/artifacts/optimization/synthetic_mlp.onnx"
+  },
+  "tensorrt_capability": {
+    "machine": "arm64",
+    "message": "TensorRT engine construction is unsupported on macOS/Apple Silicon; no TensorRT import or CUDA check was attempted.",
+    "supported": false,
+    "system": "Darwin",
+    "tensorrt_version": null
+  }
+}
