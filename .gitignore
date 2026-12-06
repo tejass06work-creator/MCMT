@@ -1,0 +1,26 @@
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+
+# Environment variables
+.env
+
+# ML weights & exported engines
+*.pt
+*.pth
+*.onnx
+*.engine
+
+# IDE & OS files
+.vscode/
+.idea/
+.DS_Store
+
+# Local storage volumes
+pgdata/
+qdrant_storage/

@@ -1,0 +1,55 @@
+services:
+  api:
+    build: .
+    container_name: mcmt_fastapi
+    ports:
+      - "8001:8000"
+    volumes:
+      - .:/app
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://mcmt_admin:mcmt_password@postgres:5432/mcmt_tracking
+      - QDRANT_HOST=qdrant
+      - QDRANT_PORT=6333
+      - REDIS_URL=redis://redis:6379/0
+    depends_on:
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+      redis:
+        condition: service_started
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: mcmt_postgres
+    environment:
+      POSTGRES_USER: mcmt_admin
+      POSTGRES_PASSWORD: mcmt_password
+      POSTGRES_DB: mcmt_tracking
+    ports:
+      - "5433:5432"
+    volumes:
+      - mcmt_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mcmt_admin -d mcmt_tracking"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: mcmt_qdrant
+    ports:
+      - "6333:6333"
+    volumes:
+      - mcmt_qdrant_data:/qdrant/storage
+
+  redis:
+    image: redis:alpine
+    container_name: mcmt_redis
+    ports:
+      - "6380:6379"
+
+volumes:
+  mcmt_postgres_data:
+  mcmt_qdrant_data:

@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MCMT Live Monitoring &amp; Attendance Dashboard</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Header Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <h1>MCMT Live Monitoring &amp; Attendance Dashboard &mdash; BMSIT&amp;M</h1>
+        <span class="brand-subtitle">Multi-Camera Multi-Target Re-ID, Face Attendance &amp; Redis-to-PostgreSQL State Sync</span>
+      </div>
+
+      <div class="topbar-controls">
+        <div class="health-group" aria-label="Service Health">
+          <span id="health-postgres" class="pill pill-warn"><span class="pill-dot"></span>Postgres</span>
+          <span id="health-qdrant" class="pill pill-warn"><span class="pill-dot"></span>Qdrant</span>
+          <span id="health-redis" class="pill pill-warn"><span class="pill-dot"></span>Redis</span>
+        </div>
+
+        <button id="toggle-refresh-btn" class="btn btn-toggle-active" type="button">
+          Live: 3s
+        </button>
+
+        <button id="run-demo-btn" class="btn btn-primary" type="button">
+          Run Live Demo
+        </button>
+      </div>
+    </header>
+
+    <div id="demo-banner" class="demo-banner" role="status">
+      <span id="demo-banner-text">Simulating campus walk across 3 cameras...</span>
+      <span id="last-sync-text" class="panel-subtitle"></span>
+    </div>
+
+    <!-- KPI Row -->
+    <section class="kpi-grid" aria-label="Key Metrics">
+      <div class="kpi-card">
+        <span class="kpi-label">Active Tracked Targets</span>
+        <span id="kpi-active" class="kpi-value">0</span>
+        <span class="kpi-meta">Live Redis identities</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Registered Students</span>
+        <span id="kpi-students" class="kpi-value">0</span>
+        <span class="kpi-meta">PostgreSQL student profiles</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Attendance Logs</span>
+        <span id="kpi-attendance" class="kpi-value">0</span>
+        <span class="kpi-meta">Verified face check-ins</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Unassociated Tracklets</span>
+        <span id="kpi-unassociated" class="kpi-value">0</span>
+        <span class="kpi-meta">Awaiting ICT Re-ID merge</span>
+      </div>
+    </section>
+
+    <!-- Main Grid -->
+    <main class="main-grid">
+      <!-- Left Column -->
+      <div class="column-stack">
+        <!-- Campus Camera Topology Map -->
+        <section class="panel">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title">Campus Camera Topology Map</h2>
+              <p class="panel-subtitle">Non-overlapping camera network with expected transition windows</p>
+            </div>
+            <span id="topology-timestamp" class="panel-subtitle">Updated: --</span>
+          </div>
+
+          <div class="topology-wrap">
+            <svg class="topology-svg" viewBox="0 0 820 210" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Campus Camera Topology">
+              <defs>
+                <marker id="arrowhead" markerWidth="10" markerHeight="7" refX="8" refY="3.5" orient="auto">
+                  <polygon points="0 0, 10 3.5, 0 7" fill="#38bdf8" />
+                </marker>
+              </defs>
+
+              <!-- Edges -->
+              <line class="cam-edge" x1="230" y1="105" x2="300" y2="105" marker-end="url(#arrowhead)" />
+              <text class="cam-edge-label" x="265" y="92">&mdash;45s&rarr;</text>
+
+              <line class="cam-edge" x1="515" y1="105" x2="585" y2="105" marker-end="url(#arrowhead)" />
+              <text class="cam-edge-label" x="550" y="92">&mdash;60s&rarr;</text>
+
+              <!-- Node 1: Cam_01_Classroom -->
+              <g id="node-Cam_01_Classroom" transform="translate(20, 35)">
+                <rect class="cam-node-rect" width="210" height="140" rx="12" />
+                <circle cx="20" cy="24" r="5" fill="#22c55e" />
+                <circle class="pulse-ring" cx="20" cy="24" r="5" />
+                <text class="cam-title" x="34" y="29">Cam_01_Classroom</text>
+                <rect class="cam-count-pill" x="155" y="13" width="42" height="22" rx="11" />
+                <text id="count-Cam_01_Classroom" class="cam-count-text" x="176" y="28">0</text>
+                <text id="occ-Cam_01_Classroom-1" class="cam-occupants" x="16" y="68">Idle</text>
+                <text id="occ-Cam_01_Classroom-2" class="cam-occupants" x="16" y="90"></text>
+                <text id="occ-Cam_01_Classroom-3" class="cam-occupants" x="16" y="112"></text>
+              </g>
+
+              <!-- Node 2: Cam_02_Corridor -->
+              <g id="node-Cam_02_Corridor" transform="translate(305, 35)">
+                <rect class="cam-node-rect" width="210" height="140" rx="12" />
+                <circle cx="20" cy="24" r="5" fill="#22c55e" />
+                <circle class="pulse-ring" cx="20" cy="24" r="5" />
+                <text class="cam-title" x="34" y="29">Cam_02_Corridor</text>
+                <rect class="cam-count-pill" x="155" y="13" width="42" height="22" rx="11" />
+                <text id="count-Cam_02_Corridor" class="cam-count-text" x="176" y="28">0</text>
+                <text id="occ-Cam_02_Corridor-1" class="cam-occupants" x="16" y="68">Idle</text>
+                <text id="occ-Cam_02_Corridor-2" class="cam-occupants" x="16" y="90"></text>
+                <text id="occ-Cam_02_Corridor-3" class="cam-occupants" x="16" y="112"></text>
+              </g>
+
+              <!-- Node 3: Cam_03_Cafeteria -->
+              <g id="node-Cam_03_Cafeteria" transform="translate(590, 35)">
+                <rect class="cam-node-rect" width="210" height="140" rx="12" />
+                <circle cx="20" cy="24" r="5" fill="#22c55e" />
+                <circle class="pulse-ring" cx="20" cy="24" r="5" />
+                <text class="cam-title" x="34" y="29">Cam_03_Cafeteria</text>
+                <rect class="cam-count-pill" x="155" y="13" width="42" height="22" rx="11" />
+                <text id="count-Cam_03_Cafeteria" class="cam-count-text" x="176" y="28">0</text>
+                <text id="occ-Cam_03_Cafeteria-1" class="cam-occupants" x="16" y="68">Idle</text>
+                <text id="occ-Cam_03_Cafeteria-2" class="cam-occupants" x="16" y="90"></text>
+                <text id="occ-Cam_03_Cafeteria-3" class="cam-occupants" x="16" y="112"></text>
+              </g>
+            </svg>
+          </div>
+        </section>
+
+        <!-- Global Trajectory Reconstructor -->
+        <section class="panel">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title">Global Trajectory Reconstructor</h2>
+              <p class="panel-subtitle">Chronological cross-camera path reconstructed from Qdrant embeddings</p>
+            </div>
+          </div>
+
+          <div class="trajectory-controls">
+            <select id="trajectory-select" class="select" aria-label="Select student or global ID">
+              <option value="">Select tracked student...</option>
+            </select>
+            <input id="trajectory-input" class="input" type="text" placeholder="Or enter global_id (e.g. Arjun)" />
+            <button id="trace-btn" class="btn btn-primary" type="button">Trace Path</button>
+          </div>
+
+          <div id="trajectory-output" class="trajectory-timeline">
+            <div class="empty-state">Select a target or click "Trace" to reconstruct cross-camera movement.</div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Right Column -->
+      <div class="column-stack">
+        <!-- NLP Location Search Bot -->
+        <section class="panel">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title">NLP Location Search Bot</h2>
+              <p class="panel-subtitle">Try: "Where is Arjun?", "Find Tejas", "locate Kavya"</p>
+            </div>
+          </div>
+
+          <div id="chat-log" class="chat-log">
+            <div class="chat-msg chat-bot">
+              Ask me where any student was last spotted across campus cameras.
+            </div>
+          </div>
+
+          <form id="chat-form" class="chat-form">
+            <input
+              id="chat-input"
+              class="input"
+              type="text"
+              placeholder='Ask e.g. "Where is Arjun?"'
+              autocomplete="off"
+              required
+            />
+            <button class="btn btn-primary" type="submit">Ask</button>
+          </form>
+        </section>
+
+        <!-- Live Presence Feed -->
+        <section class="panel">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title">Live Presence Feed</h2>
+              <p class="panel-subtitle">Active Redis locations (synced to PostgreSQL every 5s)</p>
+            </div>
+          </div>
+
+          <div id="presence-list" class="presence-list">
+            <div class="empty-state">No active live locations yet.</div>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <!-- Bottom Full-Width Panel: Classroom Attendance Register -->
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Classroom Attendance Register</h2>
+          <p class="panel-subtitle">Verified facial recognition check-ins stored in PostgreSQL</p>
+        </div>
+
+        <div class="table-controls">
+          <input
+            id="attendance-filter"
+            class="input"
+            type="text"
+            placeholder="Filter by roll number, name, or camera..."
+          />
+          <button id="export-csv-btn" class="btn" type="button">Export CSV</button>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Student Name</th>
+              <th>Roll Number</th>
+              <th>Camera Node</th>
+              <th>Confidence</th>
+              <th>Timestamp (Local)</th>
+            </tr>
+          </thead>
+          <tbody id="attendance-tbody">
+            <tr>
+              <td colspan="5" class="empty-state">Loading attendance records...</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <script src="/static/dashboard.js"></script>
+</body>
+</html>
