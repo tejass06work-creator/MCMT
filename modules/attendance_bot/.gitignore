@@ -1,0 +1,61 @@
+# ============================================================
+# Environment & Secrets
+# ============================================================
+.env
+.env.*
+!.env.example
+
+# Google Service Account & Private Credentials
+credentials/
+*gsheet_key*.json
+*service_account*.json
+*.key.json
+*.pem
+
+# ============================================================
+# Biometric Data & Real Student Photographs
+# ============================================================
+data/
+data/registered_embeddings.json
+src/face_reid/students/
+
+# ============================================================
+# Virtual Environments
+# ============================================================
+.venv/
+venv/
+env/
+ENV/
+
+# ============================================================
+# Python Caches & Artifacts
+# ============================================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+
+# ============================================================
+# Testing & Linting Caches
+# ============================================================
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# ============================================================
+# Logs, Temporary Files & OS/IDE Files
+# ============================================================
+*.log
+logs/
+*.tmp
+*.bak
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
