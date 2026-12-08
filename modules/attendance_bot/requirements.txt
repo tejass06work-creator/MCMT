@@ -1,0 +1,47 @@
+# ============================================================
+# MCMT Face Attendance & NLP Chatbot — Dependencies
+# ============================================================
+# Pinned to the versions verified in the local Python 3.13 .venv.
+# Transitive dependencies are resolved automatically by pip.
+
+# ------------------------------------------------------------
+# Direct Runtime Dependencies — Face Registration & Recognition
+# ------------------------------------------------------------
+deepface==0.0.101
+retina-face==0.0.18
+tensorflow==2.21.0
+tf_keras==2.21.0
+opencv-python==5.0.0.93
+numpy==2.5.3
+
+# ------------------------------------------------------------
+# Direct Runtime Dependencies — Attendance & Google Sheets
+# ------------------------------------------------------------
+gspread==6.2.1
+google-auth==2.58.1
+cachetools==7.2.0
+
+# ------------------------------------------------------------
+# Direct Runtime Dependencies — Backend HTTP & Config
+# ------------------------------------------------------------
+httpx==0.28.1
+python-dotenv==1.2.3
+
+# ------------------------------------------------------------
+# Direct Runtime Dependencies — Telegram Bot
+# ------------------------------------------------------------
+python-telegram-bot==22.8
+
+# ------------------------------------------------------------
+# Optional Dependencies — LLM-backed NLP (only if NLP_USE_LLM=true)
+# Rule-based NLP works without these packages or an OpenAI API key.
+# ------------------------------------------------------------
+# pydantic==2.14.3
+# langchain-openai==1.7.4
+# openai==3.48.0
+
+# ------------------------------------------------------------
+# Development & Testing Dependencies
+# ------------------------------------------------------------
+pytest==9.2.0
+pytest-asyncio==1.5.0

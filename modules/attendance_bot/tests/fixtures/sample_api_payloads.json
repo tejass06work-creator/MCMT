@@ -1,0 +1,21 @@
+{
+  "_note": "SYNTHETIC SAMPLE DATA ONLY \u2014 fictional names, IDs, and timestamps.",
+  "attendance_event": {
+    "student_name": "Sample_Student_A",
+    "confidence": 0.95,
+    "camera_id": "CAM_SAMPLE_01",
+    "timestamp": "2026-01-01T09:00:00+00:00"
+  },
+  "google_sheets_row": [
+    "Sample_Student_A",
+    "2026-01-01T09:00:00+00:00",
+    "CAM_SAMPLE_01",
+    0.95
+  ],
+  "location_response": {
+    "student_name": "Sample_Student_A",
+    "location": "Sample Library",
+    "camera_id": "CAM_SAMPLE_01",
+    "timestamp": "2026-01-01T09:05:00+00:00"
+  }
+}
