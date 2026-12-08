@@ -1,0 +1,101 @@
+{
+  "version": 1,
+  "api_base_url": "http://localhost:8001",
+  "vectors": {
+    "appearance": {
+      "collection": "appearance_embeddings",
+      "model": "osnet_x1_0_256d",
+      "dimension": 256,
+      "metric": "COSINE",
+      "similarity_threshold": 0.75,
+      "l2_normalized": true
+    },
+    "face": {
+      "collection": "face_embeddings",
+      "model": "Facenet512",
+      "detector_backend": "retinaface",
+      "dimension": 512,
+      "metric": "COSINE",
+      "similarity_threshold": 0.70,
+      "ambiguity_margin": 0.05,
+      "l2_normalized": true
+    }
+  },
+  "cameras": [
+    {
+      "id": "Cam_01_Classroom",
+      "role": "classroom_entrance_and_attendance",
+      "source": "0",
+      "location": {
+        "x": 0.0,
+        "y": 0.0
+      },
+      "aliases": [
+        "Cam_01_Classroom_Entrance",
+        "Cam_01_Entrance",
+        "classroom_entrance",
+        "Sir_MV_Block"
+      ],
+      "adjacent_cameras": [
+        {
+          "target": "Cam_02_Corridor",
+          "min_transition_sec": 5.0,
+          "max_transition_sec": 120.0
+        },
+        {
+          "target": "Cam_03_Cafeteria",
+          "min_transition_sec": 15.0,
+          "max_transition_sec": 180.0
+        }
+      ]
+    },
+    {
+      "id": "Cam_02_Corridor",
+      "role": "corridor_transit",
+      "source": "",
+      "location": {
+        "x": 35.0,
+        "y": 0.0
+      },
+      "aliases": [
+        "BSN_Block"
+      ],
+      "adjacent_cameras": [
+        {
+          "target": "Cam_01_Classroom",
+          "min_transition_sec": 5.0,
+          "max_transition_sec": 120.0
+        },
+        {
+          "target": "Cam_03_Cafeteria",
+          "min_transition_sec": 5.0,
+          "max_transition_sec": 120.0
+        }
+      ]
+    },
+    {
+      "id": "Cam_03_Cafeteria",
+      "role": "cafeteria_destination",
+      "source": "",
+      "location": {
+        "x": 35.0,
+        "y": 28.0
+      },
+      "aliases": [
+        "CV_Raman_Block"
+      ],
+      "adjacent_cameras": [
+        {
+          "target": "Cam_02_Corridor",
+          "min_transition_sec": 5.0,
+          "max_transition_sec": 120.0
+        },
+        {
+          "target": "Cam_01_Classroom",
+          "min_transition_sec": 15.0,
+          "max_transition_sec": 180.0
+        }
+      ]
+    }
+  ]
+}
