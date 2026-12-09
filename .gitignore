@@ -17,6 +17,11 @@ venv/
 *.pth
 *.onnx
 *.engine
+*.h5
+*.pkl
+
+# Runtime logs & PIDs
+logs/
 
 # IDE & OS files
 .vscode/
