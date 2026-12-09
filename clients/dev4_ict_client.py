@@ -22,11 +22,25 @@ class ICTAssociationClient:
         self,
         since_timestamp: float = 0.0,
         limit: int = 100,
+        include_vectors: bool = False,
     ) -> Dict[str, Any]:
         """Fetch recent tracklets that do not yet have a global_id."""
         response = self._client.get(
             "/api/v1/tracking/unassociated",
-            params={"since_timestamp": since_timestamp, "limit": limit},
+            params={
+                "since_timestamp": since_timestamp,
+                "limit": limit,
+                "include_vectors": include_vectors,
+            },
+        )
+        response.raise_for_status()
+        return response.json()
+
+    def get_active_gallery(self, since_timestamp: float = 0.0) -> Dict[str, Any]:
+        """Fetch aggregated global identity centroids and last-seen metadata."""
+        response = self._client.get(
+            "/api/v1/tracking/gallery",
+            params={"since_timestamp": since_timestamp},
         )
         response.raise_for_status()
         return response.json()

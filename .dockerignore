@@ -1,0 +1,14 @@
+.git/
+.venv/
+.venv-vision/
+.venv-bot/
+venv/
+__pycache__/
+*.py[cod]
+modules/
+*.pt
+*.pth
+*.onnx
+*.engine
+pgdata/
+qdrant_storage/

@@ -233,11 +233,11 @@ Returns all active tracked identities currently cached in Redis.
 ## Dev 4 — Abhishek (Cross-Camera Re-ID & Global Merging)
 
 ### 1. Fetch Unassociated Tracklets
-`GET /api/v1/tracking/unassociated?since_timestamp=0.0&limit=100`
+`GET /api/v1/tracking/unassociated?since_timestamp=0.0&limit=100&include_vectors=false`
 
-Returns recent tracklets from Qdrant whose `global_id` is still `null`.
+Returns recent tracklets from Qdrant whose `global_id` is still `null`. Pass `include_vectors=true` to include each point's 256-D `"vector"` array.
 
-**Response (`200 OK`):**
+**Response (`200 OK`, with `include_vectors=true`):**
 ```json
 {
   "count": 1,
@@ -259,7 +259,31 @@ Returns recent tracklets from Qdrant whose `global_id` is still `null`.
 
 ---
 
-### 2. Search Similar Tracklets
+### 2. Fetch Active Global Gallery
+`GET /api/v1/tracking/gallery?since_timestamp=0.0`
+
+Aggregates all associated Qdrant `appearance_embeddings` points by `global_id`, returning each identity's last camera, first/last seen timestamps, observation count, and L2-normalized 256-D centroid vector.
+
+**Response (`200 OK`):**
+```json
+{
+  "count": 1,
+  "identities": [
+    {
+      "global_id": "GID_000005",
+      "last_camera_id": "Cam_03_Cafeteria",
+      "first_seen": 1796803866.12,
+      "last_seen": 1796803931.92,
+      "observation_count": 9,
+      "centroid_vector": [0.05, -0.02, "... (256 L2-normalized floats)"]
+    }
+  ]
+}
+```
+
+---
+
+### 3. Search Similar Tracklets
 `POST /api/v1/tracking/search`
 
 Searches Qdrant (`appearance_embeddings`) for the top-K visually similar tracklets, optionally filtered by `min_timestamp`.
@@ -294,7 +318,7 @@ Searches Qdrant (`appearance_embeddings`) for the top-K visually similar trackle
 
 ---
 
-### 3. Merge Local Tracklet to Global Identity
+### 4. Merge Local Tracklet to Global Identity
 `POST /api/v1/tracking/merge`
 
 Assigns a confirmed `global_id` to matching Qdrant tracklet points and updates Redis live location (which is flushed to PostgreSQL `live_locations` every 5 seconds).
@@ -322,7 +346,7 @@ Assigns a confirmed `global_id` to matching Qdrant tracklet points and updates R
 
 ---
 
-### 4. Reconstruct Global Cross-Camera Trajectory
+### 5. Reconstruct Global Cross-Camera Trajectory
 `GET /api/v1/tracking/trajectory/{global_id}`
 
 Fetches all Qdrant observations tagged with `global_id`, sorts them chronologically, and groups consecutive observations per `(camera_id, local_track_id)` into segments. Returns `404` if no observations exist.

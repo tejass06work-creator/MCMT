@@ -1,16 +1,27 @@
+import math
 import uuid
-from typing import List, Optional
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
-from qdrant_client.models import PointStruct, Filter, FieldCondition, MatchValue, Range
-from datetime import datetime, timezone
-from app.redis.cache import update_live_location
-from app.qdrant.client import qdrant_client, APPEARANCE_COLLECTION
+from qdrant_client.models import (
+    FieldCondition,
+    Filter,
+    IsNullCondition,
+    MatchValue,
+    PayloadField,
+    PointStruct,
+    Range,
+)
+
+from app.qdrant.client import APPEARANCE_COLLECTION, qdrant_client
+from app.redis.cache import get_live_location, update_live_location
 from app.schemas.contracts import (
-    TrackletPayload,
     MatchRequest,
-    TrajectorySegment,
+    TrackletPayload,
     TrajectoryResponse,
+    TrajectorySegment,
 )
 
 router = APIRouter()
@@ -45,11 +56,16 @@ async def ingest_tracklet(payload: TrackletPayload):
 
 
 @router.get("/unassociated")
-async def get_unassociated_tracklets(since_timestamp: float = 0.0, limit: int = 100):
+async def get_unassociated_tracklets(
+    since_timestamp: float = 0.0,
+    limit: int = 100,
+    include_vectors: bool = False,
+):
     """Dev 4 (Abhishek): Fetches recent tracklets that do not have a global_id yet."""
     scroll_filter = Filter(
         must=[
             FieldCondition(key="timestamp", range=Range(gte=since_timestamp)),
+            IsNullCondition(is_null=PayloadField(key="global_id")),
         ]
     )
     points, _ = await qdrant_client.scroll(
@@ -57,18 +73,99 @@ async def get_unassociated_tracklets(since_timestamp: float = 0.0, limit: int = 
         scroll_filter=scroll_filter,
         limit=limit,
         with_payload=True,
-        with_vectors=True,
+        with_vectors=include_vectors,
     )
-    unassociated = [
-        {
+    unassociated = []
+    for p in points:
+        if not p.payload or p.payload.get("global_id") is not None:
+            continue
+        item: Dict[str, Any] = {
             "point_id": p.id,
-            "vector": p.vector,
             "payload": p.payload,
         }
-        for p in points
-        if p.payload and p.payload.get("global_id") is None
-    ]
+        if include_vectors:
+            item["vector"] = p.vector
+        unassociated.append(item)
     return {"count": len(unassociated), "tracklets": unassociated}
+
+
+@router.get("/gallery")
+async def get_active_gallery(since_timestamp: float = 0.0):
+    """Dev 4 (Abhishek): Returns aggregated global identity centroids and last-seen metadata."""
+    gallery_filter = Filter(
+        must=[
+            FieldCondition(key="timestamp", range=Range(gte=since_timestamp)),
+        ],
+        must_not=[
+            IsNullCondition(is_null=PayloadField(key="global_id")),
+        ],
+    )
+
+    all_points = []
+    next_offset = None
+    while True:
+        points, next_offset = await qdrant_client.scroll(
+            collection_name=APPEARANCE_COLLECTION,
+            scroll_filter=gallery_filter,
+            limit=1000,
+            offset=next_offset,
+            with_payload=True,
+            with_vectors=True,
+        )
+        all_points.extend(points)
+        if next_offset is None:
+            break
+
+    grouped: Dict[str, Dict[str, Any]] = {}
+    for p in all_points:
+        payload = p.payload or {}
+        global_id = payload.get("global_id")
+        if not global_id:
+            continue
+        ts = float(payload.get("timestamp", 0.0))
+        cam_id = str(payload.get("camera_id", ""))
+        vec = p.vector
+
+        entry = grouped.get(global_id)
+        if entry is None:
+            entry = {
+                "global_id": str(global_id),
+                "last_camera_id": cam_id,
+                "first_seen": ts,
+                "last_seen": ts,
+                "observation_count": 0,
+                "_vec_sum": None,
+            }
+            grouped[global_id] = entry
+
+        entry["observation_count"] += 1
+        if ts < entry["first_seen"]:
+            entry["first_seen"] = ts
+        if ts >= entry["last_seen"]:
+            entry["last_seen"] = ts
+            entry["last_camera_id"] = cam_id
+
+        if isinstance(vec, list) and len(vec) == 256:
+            if entry["_vec_sum"] is None:
+                entry["_vec_sum"] = [float(x) for x in vec]
+            else:
+                vec_sum = entry["_vec_sum"]
+                for i, val in enumerate(vec):
+                    vec_sum[i] += float(val)
+
+    identities = []
+    for entry in grouped.values():
+        vec_sum = entry.pop("_vec_sum")
+        if vec_sum is not None:
+            norm = math.sqrt(sum(v * v for v in vec_sum))
+            centroid = [v / norm for v in vec_sum] if norm > 0 else vec_sum
+        else:
+            centroid = []
+        entry["centroid_vector"] = centroid
+        identities.append(entry)
+
+    identities.sort(key=lambda item: item["last_seen"], reverse=True)
+    return {"count": len(identities), "identities": identities}
 
 
 @router.post("/search")
@@ -103,13 +200,34 @@ async def search_similar_tracklets(query: VectorSearchRequest):
 
 @router.post("/merge")
 async def merge_global_identity(payload: MatchRequest):
-    """Dev 4 (Abhishek): Assigns a confirmed global_id to a local tracklet."""
+    """Dev 4 (Abhishek): Assigns a confirmed global_id to every frame point of a local tracklet."""
     match_filter = Filter(
         must=[
             FieldCondition(key="camera_id", match=MatchValue(value=payload.camera_id)),
             FieldCondition(key="local_track_id", match=MatchValue(value=payload.local_track_id)),
         ]
     )
+
+    # Determine the tracklet's latest timestamp before updating Redis
+    latest_ts: Optional[float] = None
+    next_offset = None
+    while True:
+        points, next_offset = await qdrant_client.scroll(
+            collection_name=APPEARANCE_COLLECTION,
+            scroll_filter=match_filter,
+            limit=1000,
+            offset=next_offset,
+            with_payload=True,
+            with_vectors=False,
+        )
+        for p in points:
+            if p.payload and p.payload.get("timestamp") is not None:
+                ts_val = float(p.payload["timestamp"])
+                if latest_ts is None or ts_val > latest_ts:
+                    latest_ts = ts_val
+        if next_offset is None:
+            break
+
     await qdrant_client.set_payload(
         collection_name=APPEARANCE_COLLECTION,
         payload={
@@ -119,10 +237,20 @@ async def merge_global_identity(payload: MatchRequest):
         },
         points=match_filter,
     )
+
+    if latest_ts is not None:
+        ts_iso = datetime.fromtimestamp(latest_ts, tz=timezone.utc).isoformat()
+    else:
+        ts_iso = datetime.now(timezone.utc).isoformat()
+
+    existing_loc = await get_live_location(payload.global_id)
+    existing_roll = existing_loc.get("roll_number") if existing_loc else None
+
     await update_live_location(
         identifier=payload.global_id,
         camera_id=payload.camera_id,
-        timestamp=datetime.now(timezone.utc).isoformat(),
+        timestamp=ts_iso,
+        roll_number=existing_roll,
     )
     return {
         "status": "merged",
