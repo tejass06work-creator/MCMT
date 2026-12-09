@@ -23,13 +23,20 @@ import time
 from pathlib import Path
 from typing import Optional, Sequence
 
+# Enforce CPU-only TensorFlow/DeepFace before any module imports TF.
+os.environ.setdefault("CUDA_VISIBLE_DEVICES", "-1")
+os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
+os.environ.setdefault("TF_USE_LEGACY_KERAS", "1")
+
 from dotenv import load_dotenv
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent
+REPO_ROOT = PROJECT_ROOT.parents[1]
 
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
+for _p in (str(REPO_ROOT), str(PROJECT_ROOT)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 DEFAULT_EMBEDDINGS_FILE = PROJECT_ROOT / "data" / "registered_embeddings.json"
 DEFAULT_STUDENTS_DIR = PROJECT_ROOT / "src" / "face_reid" / "students"
@@ -106,6 +113,7 @@ def validate_scanner_config(
     embeddings_file: Optional[Path] = None,
 ) -> None:
     """Verify required local files before starting the classroom scanner."""
+    qdrant_mode = os.getenv("MCMT_QDRANT_FACE_SEARCH", "false").strip().lower() == "true"
 
     target_embeddings = (
         Path(embeddings_file)
@@ -114,20 +122,28 @@ def validate_scanner_config(
     )
 
     if not target_embeddings.is_file():
-        raise ConfigurationError(
-            f"Registered embeddings file not found: {target_embeddings}. "
-            "Run 'python run_services.py --register' first."
-        )
+        if qdrant_mode:
+            logger.warning(
+                "Local embeddings file not found (%s); using Qdrant face_embeddings.",
+                target_embeddings,
+            )
+        else:
+            raise ConfigurationError(
+                f"Registered embeddings file not found: {target_embeddings}. "
+                "Run 'python run_services.py --register' first."
+            )
 
+    gsheet_enabled = os.getenv("GSHEET_ENABLED", "true").strip().lower() != "false"
     credentials_path = Path(
         os.getenv("GOOGLE_CREDENTIALS_FILE", str(DEFAULT_CREDENTIALS_FILE))
     )
-    if not credentials_path.is_file():
+    if gsheet_enabled and not credentials_path.is_file():
         raise ConfigurationError(
             f"Google Sheets credentials file not found: {credentials_path}. "
-            "Place your service-account JSON at the configured "
-            "GOOGLE_CREDENTIALS_FILE path."
+            "Place your service-account JSON at GOOGLE_CREDENTIALS_FILE or set GSHEET_ENABLED=false."
         )
+    if not gsheet_enabled:
+        logger.warning("GSHEET_ENABLED=false; Google Sheets export disabled (PostgreSQL primary).")
 
 
 def validate_register_config(
@@ -175,9 +191,18 @@ def launch_register() -> None:
     """Validate configuration and run student face registration."""
 
     validate_register_config()
-    from src.face_reid.register_students import register_students
+    from src.face_reid.register_students import BackendEmbeddingSync, register_students
 
-    register_students()
+    registered = register_students()
+    sync_enabled = os.getenv("MCMT_SYNC_BACKEND", "true").strip().lower() != "false"
+    if registered and sync_enabled:
+        try:
+            BackendEmbeddingSync().sync_embeddings(registered)
+            logger.info("Registered embeddings synced with backend.")
+        except Exception:
+            logger.exception(
+                "Backend embedding synchronization failed; local embeddings JSON remains saved."
+            )
 
 
 def _spawn_service_process(flag: str) -> subprocess.Popen:
@@ -315,6 +340,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
+    load_dotenv(REPO_ROOT / ".env")
     load_dotenv(PROJECT_ROOT / ".env")
 
     try:

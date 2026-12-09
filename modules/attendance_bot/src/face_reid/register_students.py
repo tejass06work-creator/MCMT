@@ -32,23 +32,25 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
+import sys
 import tempfile
 
 from pathlib import Path
-from typing import Optional, Protocol
+from typing import Dict, Optional, Protocol
 
-# Must be configured before importing DeepFace.
+# Enforce CPU-only TensorFlow/DeepFace and legacy Keras before importing DeepFace.
+os.environ.setdefault("CUDA_VISIBLE_DEVICES", "-1")
+os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
 os.environ.setdefault("TF_USE_LEGACY_KERAS", "1")
 
 import numpy as np
 from deepface import DeepFace
 
-
-# ============================================================
-# PROJECT CONFIGURATION
-# ============================================================
-
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+REPO_ROOT = PROJECT_ROOT.parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 STUDENTS_DIR = (
     PROJECT_ROOT
@@ -91,10 +93,7 @@ logger = logging.getLogger("student_registration")
 class EmbeddingSyncBackend(Protocol):
     """
     Integration hook for synchronizing registered student embeddings
-    with Tejas's central FastAPI/Qdrant backend once the endpoint and
-    request schema are finalized.
-
-    No endpoint path or payload schema is assumed here.
+    with Tejas's central FastAPI/Qdrant backend.
     """
 
     def sync_embeddings(
@@ -103,6 +102,79 @@ class EmbeddingSyncBackend(Protocol):
     ) -> None:
         """Send validated student embeddings to the backend."""
         ...
+
+
+_ROLL_PREFIX_RE = re.compile(r"^([0-9A-Za-z]*\d[0-9A-Za-z]*)[_-](.+)$")
+
+
+def l2_normalize_vector(vector: list[float]) -> list[float]:
+    """Return an L2-normalized 512-D float list."""
+    arr = np.asarray(vector, dtype=np.float32)
+    norm = float(np.linalg.norm(arr))
+    if norm <= 0.0 or not np.all(np.isfinite(arr)):
+        raise ValueError("Cannot normalize zero or non-finite embedding vector.")
+    return (arr / norm).tolist()
+
+
+def parse_student_folder_name(
+    folder_name: str,
+    roll_map: Optional[Dict[str, str]] = None,
+) -> tuple[str, Optional[str]]:
+    """Extract (student_name, roll_number) from '<ROLL>_<NAME>' or an explicit roll map."""
+    cleaned = folder_name.strip()
+    match = _ROLL_PREFIX_RE.match(cleaned)
+    if match:
+        roll_no, name = match.group(1).strip(), match.group(2).strip()
+        return name, roll_no
+
+    if roll_map:
+        for key, val in roll_map.items():
+            if key.strip().lower() == cleaned.lower():
+                return cleaned, val.strip()
+
+    return cleaned, None
+
+
+class BackendEmbeddingSync:
+    """Concrete EmbeddingSyncBackend syncing students & 512-D faces to FastAPI + Qdrant."""
+
+    def __init__(
+        self,
+        base_url: Optional[str] = None,
+        roll_map: Optional[Dict[str, str]] = None,
+    ) -> None:
+        from clients.dev3_attendance_bot_client import AttendanceBotClient
+        from config.loader import get_api_base_url
+
+        self.base_url = (base_url or get_api_base_url()).rstrip("/")
+        self.roll_map = dict(roll_map or {})
+        self._client_cls = AttendanceBotClient
+
+    def sync_embeddings(
+        self,
+        registered_students: dict[str, list[list[float]]],
+    ) -> None:
+        import httpx
+
+        with self._client_cls(base_url=self.base_url, timeout=15.0) as client:
+            for raw_key, vectors in registered_students.items():
+                student_name, roll_no = parse_student_folder_name(raw_key, self.roll_map)
+                if not roll_no:
+                    roll_no = f"ROLL_{student_name.upper().replace(' ', '_')}"
+
+                try:
+                    client.register_student(name=student_name, roll_number=roll_no)
+                except httpx.HTTPStatusError as exc:
+                    if exc.response.status_code != 400:
+                        raise
+
+                for vec in vectors:
+                    norm_vec = l2_normalize_vector(vec)
+                    client.register_face(
+                        roll_number=roll_no,
+                        name=student_name,
+                        face_vector=norm_vec,
+                    )
 
 
 # ============================================================

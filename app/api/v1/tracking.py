@@ -16,8 +16,9 @@ from qdrant_client.models import (
 )
 
 from app.qdrant.client import APPEARANCE_COLLECTION, qdrant_client
-from app.redis.cache import get_live_location, update_live_location
+from app.redis.cache import LOCATION_PREFIX, get_live_location, redis_client, update_live_location
 from app.schemas.contracts import (
+    IdentityAnchorRequest,
     MatchRequest,
     TrackletPayload,
     TrajectoryResponse,
@@ -257,6 +258,134 @@ async def merge_global_identity(payload: MatchRequest):
         "camera_id": payload.camera_id,
         "local_track_id": payload.local_track_id,
         "global_id": payload.global_id,
+    }
+
+
+@router.post("/anchor")
+async def anchor_identity(payload: IdentityAnchorRequest):
+    """Dev 3 + Dev 4 bridge: Promotes an unassociated or provisional GID_* tracklet to a student's name."""
+    window_filter = Filter(
+        must=[
+            FieldCondition(key="camera_id", match=MatchValue(value=payload.camera_id)),
+            FieldCondition(
+                key="timestamp",
+                range=Range(
+                    gte=payload.timestamp - payload.window_seconds,
+                    lte=payload.timestamp + payload.window_seconds,
+                ),
+            ),
+        ]
+    )
+
+    window_points = []
+    next_offset = None
+    while True:
+        pts, next_offset = await qdrant_client.scroll(
+            collection_name=APPEARANCE_COLLECTION,
+            scroll_filter=window_filter,
+            limit=1000,
+            offset=next_offset,
+            with_payload=True,
+            with_vectors=False,
+        )
+        window_points.extend(pts)
+        if next_offset is None:
+            break
+
+    candidates = [
+        p
+        for p in window_points
+        if p.payload
+        and (
+            p.payload.get("global_id") is None
+            or str(p.payload.get("global_id")).startswith("GID_")
+        )
+    ]
+
+    if not candidates:
+        return {
+            "status": "no_matching_tracklet",
+            "global_id": payload.student_name,
+            "previous_global_id": None,
+            "updated_points": 0,
+        }
+
+    chosen = min(
+        candidates,
+        key=lambda p: abs(float(p.payload.get("timestamp", 0.0)) - payload.timestamp),
+    )
+    old_gid = chosen.payload.get("global_id")
+    chosen_local_track_id = int(chosen.payload["local_track_id"])
+
+    if old_gid is not None:
+        old_gid = str(old_gid)
+        relabel_filter = Filter(
+            must=[FieldCondition(key="global_id", match=MatchValue(value=old_gid))]
+        )
+    else:
+        relabel_filter = Filter(
+            must=[
+                FieldCondition(key="camera_id", match=MatchValue(value=payload.camera_id)),
+                FieldCondition(key="local_track_id", match=MatchValue(value=chosen_local_track_id)),
+            ]
+        )
+
+    matched_points = []
+    next_offset = None
+    while True:
+        pts, next_offset = await qdrant_client.scroll(
+            collection_name=APPEARANCE_COLLECTION,
+            scroll_filter=relabel_filter,
+            limit=1000,
+            offset=next_offset,
+            with_payload=True,
+            with_vectors=False,
+        )
+        matched_points.extend(pts)
+        if next_offset is None:
+            break
+
+    updated_points = len(matched_points)
+    latest_cam = payload.camera_id
+    latest_ts: Optional[float] = None
+    for p in matched_points:
+        p_payload = p.payload or {}
+        ts_val = p_payload.get("timestamp")
+        if ts_val is not None:
+            ts_f = float(ts_val)
+            if latest_ts is None or ts_f >= latest_ts:
+                latest_ts = ts_f
+                latest_cam = str(p_payload.get("camera_id", payload.camera_id))
+
+    await qdrant_client.set_payload(
+        collection_name=APPEARANCE_COLLECTION,
+        payload={"global_id": payload.student_name},
+        points=relabel_filter,
+    )
+
+    if old_gid is not None:
+        await redis_client.delete(f"{LOCATION_PREFIX}{old_gid.strip().lower()}")
+
+    ts_iso = (
+        datetime.fromtimestamp(latest_ts, tz=timezone.utc).isoformat()
+        if latest_ts is not None
+        else datetime.fromtimestamp(payload.timestamp, tz=timezone.utc).isoformat()
+    )
+    existing_loc = await get_live_location(payload.student_name)
+    roll_no = payload.student_roll_no or (existing_loc.get("roll_number") if existing_loc else None)
+
+    await update_live_location(
+        identifier=payload.student_name,
+        camera_id=latest_cam,
+        timestamp=ts_iso,
+        roll_number=roll_no,
+    )
+
+    return {
+        "status": "anchored",
+        "global_id": payload.student_name,
+        "previous_global_id": old_gid,
+        "updated_points": updated_points,
     }
 
 

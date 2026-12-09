@@ -25,6 +25,8 @@ from __future__ import annotations
 import logging
 import math
 import os
+import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import quote
@@ -38,13 +40,20 @@ from dotenv import load_dotenv
 # ============================================================
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+REPO_ROOT = PROJECT_ROOT.parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
+from config.loader import get_api_base_url, resolve_camera_id
+
+load_dotenv(REPO_ROOT / ".env")
 load_dotenv(PROJECT_ROOT / ".env")
 
 API_BASE_URL = (
-    os.getenv("API_BASE_URL")
+    os.getenv("MCMT_API_URL")
+    or os.getenv("API_BASE_URL")
     or os.getenv("BACKEND_API_URL")
-    or "http://localhost:8000"
+    or get_api_base_url()
 ).strip().rstrip("/")
 
 API_TIMEOUT = float(
@@ -281,40 +290,62 @@ class APIAdapter:
         student_name: str,
         confidence: Optional[float] = None,
         camera_id: Optional[str] = None,
-        timestamp: Optional[str] = None,
+        timestamp: Optional[str | float] = None,
         user_id: Optional[str] = None,
+        student_roll_no: Optional[str] = None,
     ) -> dict[str, Any]:
         """
         Send an attendance event to the backend.
 
-        Endpoint:
-            POST /api/v1/attendance/mark
-
-        NOTE:
-            The final payload must be confirmed against
-            Tejas's Pydantic request schema.
+        When student_roll_no is supplied (or running against live backend),
+        sends canonical AttendanceRequest {student_roll_no, camera_id, confidence_score, timestamp}.
         """
 
         student_name = self._validate_student_name(student_name)
 
         url = f"{self.base_url}/api/v1/attendance/mark"
 
-        payload: dict[str, Any] = {
-            "student_name": student_name,
-            "status": "PRESENT",
-        }
+        # Resolve roll number in live mode when omitted
+        resolved_roll = student_roll_no.strip() if isinstance(student_roll_no, str) and student_roll_no.strip() else None
+        if resolved_roll is None and self.transport is None:
+            try:
+                async with self._create_client() as client:
+                    s_resp = await client.get(f"{self.base_url}/api/v1/attendance/students")
+                if s_resp.is_success:
+                    for s in s_resp.json():
+                        if str(s.get("name", "")).strip().lower() == student_name.lower():
+                            resolved_roll = str(s.get("roll_number", "")).strip() or None
+                            break
+            except Exception:
+                pass
 
-        if confidence is not None:
-            payload["confidence"] = self._validate_confidence(confidence)
+        if resolved_roll is not None:
+            if isinstance(timestamp, (int, float)):
+                ts_float = float(timestamp)
+            elif isinstance(timestamp, str) and timestamp.strip():
+                ts_float = datetime.fromisoformat(timestamp.replace("Z", "+00:00")).timestamp()
+            else:
+                ts_float = datetime.now(timezone.utc).timestamp()
 
-        if camera_id is not None:
-            payload["camera_id"] = camera_id
-
-        if timestamp is not None:
-            payload["timestamp"] = timestamp
-
-        if user_id is not None:
-            payload["user_id"] = user_id
+            payload: dict[str, Any] = {
+                "student_roll_no": resolved_roll,
+                "camera_id": resolve_camera_id(camera_id or "Cam_01_Classroom"),
+                "confidence_score": self._validate_confidence(confidence if confidence is not None else 0.95),
+                "timestamp": ts_float,
+            }
+        else:
+            payload = {
+                "student_name": student_name,
+                "status": "PRESENT",
+            }
+            if confidence is not None:
+                payload["confidence"] = self._validate_confidence(confidence)
+            if camera_id is not None:
+                payload["camera_id"] = camera_id
+            if timestamp is not None:
+                payload["timestamp"] = timestamp
+            if user_id is not None:
+                payload["user_id"] = user_id
 
         logger.info(
             "Sending attendance | student=%s | camera=%s",
@@ -446,6 +477,47 @@ class APIAdapter:
 
         return data
 
+    # --------------------------------------------------------
+    # GET LIVE LOCATIONS & TRAJECTORY
+    # --------------------------------------------------------
+
+    async def get_live_locations(self) -> dict[str, Any]:
+        """Retrieve all active live locations from GET /api/v1/bot/live."""
+        url = f"{self.base_url}/api/v1/bot/live"
+        try:
+            async with self._create_client() as client:
+                response = await client.get(url)
+        except httpx.TimeoutException as exc:
+            raise APIConnectionError("Live locations request timed out.") from exc
+        except httpx.RequestError as exc:
+            raise APIConnectionError("Could not connect to the backend.") from exc
+
+        self._raise_http_error(response, "Live locations request")
+        return self._parse_json_response(response)
+
+    async def get_student_trajectory(
+        self,
+        student_name: str,
+    ) -> Optional[dict[str, Any]]:
+        """Retrieve cross-camera trajectory from GET /api/v1/tracking/trajectory/{student_name}."""
+        student_name = self._validate_student_name(student_name)
+        encoded_name = quote(student_name, safe="")
+        url = f"{self.base_url}/api/v1/tracking/trajectory/{encoded_name}"
+
+        try:
+            async with self._create_client() as client:
+                response = await client.get(url)
+        except httpx.TimeoutException as exc:
+            raise APIConnectionError("Trajectory request timed out.") from exc
+        except httpx.RequestError as exc:
+            raise APIConnectionError("Could not connect to the backend.") from exc
+
+        if response.status_code == 404:
+            return None
+
+        self._raise_http_error(response, "Trajectory request")
+        return self._parse_json_response(response)
+
 
 # ============================================================
 # SHARED ADAPTER INSTANCE
@@ -462,8 +534,9 @@ async def mark_attendance(
     student_name: str,
     confidence: Optional[float] = None,
     camera_id: Optional[str] = None,
-    timestamp: Optional[str] = None,
+    timestamp: Optional[str | float] = None,
     user_id: Optional[str] = None,
+    student_roll_no: Optional[str] = None,
 ) -> dict[str, Any]:
 
     return await api_adapter.mark_attendance(
@@ -472,6 +545,7 @@ async def mark_attendance(
         camera_id=camera_id,
         timestamp=timestamp,
         user_id=user_id,
+        student_roll_no=student_roll_no,
     )
 
 
@@ -482,6 +556,16 @@ async def get_student_location(
     return await api_adapter.get_student_location(
         student_name
     )
+
+
+async def get_live_locations() -> dict[str, Any]:
+    return await api_adapter.get_live_locations()
+
+
+async def get_student_trajectory(
+    student_name: str,
+) -> Optional[dict[str, Any]]:
+    return await api_adapter.get_student_trajectory(student_name)
 
 
 # ============================================================

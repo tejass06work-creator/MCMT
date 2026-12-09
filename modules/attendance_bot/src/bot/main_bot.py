@@ -37,11 +37,14 @@ from telegram.ext import (
 # ============================================================
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+REPO_ROOT = PROJECT_ROOT.parents[1]
 
+load_dotenv(REPO_ROOT / ".env")
 load_dotenv(PROJECT_ROOT / ".env")
 
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
+for _p in (str(REPO_ROOT), str(PROJECT_ROOT)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 
 # ============================================================
@@ -51,7 +54,9 @@ if str(PROJECT_ROOT) not in sys.path:
 from src.bot.nlp_parser import parse_query
 from src.networking.api_adapter import (
     APIAdapterError,
+    get_live_locations,
     get_student_location,
+    get_student_trajectory,
 )
 
 
@@ -170,6 +175,72 @@ def format_location_response(
     )
 
     return "\n".join(response)
+
+
+def format_live_response(data: dict[str, Any]) -> str:
+    """Format /api/v1/bot/live output into a readable campus presence list."""
+    locations = data.get("locations", []) if isinstance(data, dict) else []
+    if not locations:
+        return "No active tracked identities are currently on campus."
+    lines = [f"Active Campus Presence ({len(locations)}):"]
+    for item in locations:
+        name = item.get("student_name", "Unknown")
+        cam = item.get("last_known_location", "Unknown")
+        ts = item.get("timestamp", "")
+        lines.append(f"- {name}: {cam}" + (f" ({ts})" if ts else ""))
+    return "\n".join(lines)
+
+
+def format_trajectory_response(student_name: str, data: dict[str, Any]) -> str:
+    """Format /api/v1/tracking/trajectory/{student_name} into a camera path summary."""
+    seq = data.get("camera_sequence", []) if isinstance(data, dict) else []
+    total_obs = data.get("total_observations", 0) if isinstance(data, dict) else 0
+    if not seq:
+        return f"No trajectory observations found for {student_name}."
+    path_str = " -> ".join(str(c) for c in seq)
+    return (
+        f"Student: {student_name}\n"
+        f"Trajectory: {path_str}\n"
+        f"Observations: {total_obs} across {len(seq)} segment(s)"
+    )
+
+
+async def lookup_student_location(student_name: str) -> str:
+    """Direct helper for offline/scripted verification of location queries."""
+    data = await get_student_location(student_name)
+    if data is None:
+        return f"No location information is currently available for {student_name}."
+    return format_location_response(student_name, data)
+
+
+async def lookup_campus_live() -> str:
+    """Direct helper for offline/scripted verification of live campus presence."""
+    data = await get_live_locations()
+    return format_live_response(data)
+
+
+async def lookup_student_trajectory(student_name: str) -> str:
+    """Direct helper for offline/scripted verification of cross-camera trajectory."""
+    data = await get_student_trajectory(student_name)
+    if data is None:
+        return f"No trajectory observations found for {student_name}."
+    return format_trajectory_response(student_name, data)
+
+
+async def live_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+) -> None:
+    if update is None or getattr(update, "message", None) is None:
+        return
+    if not is_authorized(update):
+        await update.message.reply_text("You are not authorized to use this bot.")
+        return
+    try:
+        reply = await lookup_campus_live()
+    except APIAdapterError:
+        reply = "The campus location service is currently unavailable. Please try again later."
+    await update.message.reply_text(reply)
 
 
 # ============================================================
@@ -298,6 +369,34 @@ async def handle_message(
         await update.message.reply_text(
             parsed_result.message
         )
+        return
+
+    if parsed_result.intent == "campus_presence":
+        try:
+            live_data = await get_live_locations()
+            await update.message.reply_text(format_live_response(live_data))
+        except APIAdapterError:
+            await update.message.reply_text(
+                "The campus location service is currently unavailable. Please try again later."
+            )
+        return
+
+    if parsed_result.intent == "trajectory":
+        target_name = parsed_result.student_name or ""
+        try:
+            traj_data = await get_student_trajectory(target_name)
+            if traj_data is None:
+                await update.message.reply_text(
+                    f"No trajectory observations found for {target_name}."
+                )
+            else:
+                await update.message.reply_text(
+                    format_trajectory_response(target_name, traj_data)
+                )
+        except APIAdapterError:
+            await update.message.reply_text(
+                "The campus location service is currently unavailable. Please try again later."
+            )
         return
 
     # If the message is unrelated to location lookup,
@@ -455,6 +554,10 @@ def main() -> None:
         CommandHandler("help", help_command)
     )
 
+    application.add_handler(
+        CommandHandler("live", live_command)
+    )
+
     # Register ordinary text messages.
     application.add_handler(
         MessageHandler(
@@ -479,4 +582,8 @@ def main() -> None:
 # ============================================================
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except RuntimeError as exc:
+        print(f"[SETUP REQUIRED] {exc}")
+        raise SystemExit(1)

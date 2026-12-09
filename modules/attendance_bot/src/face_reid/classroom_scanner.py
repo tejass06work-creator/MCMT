@@ -46,22 +46,26 @@ from dotenv import load_dotenv
 # Project root:
 # MCMT_Face_Attendance_NLP/
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+REPO_ROOT = PROJECT_ROOT.parents[1]
 
-# Make project root available when this file is executed directly.
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
+# Make project root and repo root available when this file is executed directly.
+for _p in (str(REPO_ROOT), str(PROJECT_ROOT)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
+load_dotenv(REPO_ROOT / ".env")
 load_dotenv(PROJECT_ROOT / ".env")
 
+from config.loader import get_api_base_url, resolve_camera_id
+
 
 # ============================================================
-# TENSORFLOW / DEEPFACE COMPATIBILITY
+# TENSORFLOW / DEEPFACE COMPATIBILITY (CPU-ONLY)
 # ============================================================
 
-os.environ.setdefault(
-    "TF_USE_LEGACY_KERAS",
-    "1",
-)
+os.environ.setdefault("CUDA_VISIBLE_DEVICES", "-1")
+os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
+os.environ.setdefault("TF_USE_LEGACY_KERAS", "1")
 
 
 # ============================================================
@@ -137,10 +141,12 @@ CAMERA_SOURCE = parse_camera_source(
 )
 
 
-# Camera identifier used by the backend.
-CAMERA_ID = os.getenv(
-    "CAMERA_ID",
-    "classroom_entrance",
+# Camera identifier resolved to canonical topology ID.
+CAMERA_ID = resolve_camera_id(
+    os.getenv(
+        "CAMERA_ID",
+        "Cam_01_Classroom",
+    )
 )
 
 # Number of consecutive frame read failures tolerated before stopping.
@@ -172,7 +178,7 @@ NORMALIZATION = "base"
 RECOGNITION_THRESHOLD = float(
     os.getenv(
         "RECOGNITION_THRESHOLD",
-        "0.85",
+        "0.70",
     )
 )
 
@@ -535,16 +541,20 @@ class FaceRecognizer:
 
     def __init__(
         self,
-        embedding_store: EmbeddingStore,
+        embedding_store: Optional[EmbeddingStore],
         threshold: float = RECOGNITION_THRESHOLD,
         ambiguity_margin: float = AMBIGUITY_MARGIN,
         min_face_confidence: float = MIN_FACE_CONFIDENCE,
         max_full_frame_coverage: float = MAX_FULL_FRAME_COVERAGE,
+        use_qdrant_search: bool = False,
+        api_base_url: Optional[str] = None,
     ) -> None:
 
         self.embedding_store = (
             embedding_store
         )
+        self.use_qdrant_search = use_qdrant_search
+        self.api_base_url = (api_base_url or get_api_base_url()).rstrip("/")
 
         self.threshold = threshold
         self.ambiguity_margin = ambiguity_margin
@@ -851,6 +861,29 @@ class FaceRecognizer:
         ):
             logger.warning("Invalid live embedding supplied to recognize().")
             return ("Unknown", 0.0)
+
+        if self.use_qdrant_search or self.embedding_store is None or not self.embedding_store.embeddings:
+            try:
+                import httpx
+                norm_vec = (vector / float(np.linalg.norm(vector))).tolist()
+                resp = httpx.post(
+                    f"{self.api_base_url}/api/v1/attendance/face/search",
+                    json={"face_vector": norm_vec, "threshold": self.threshold, "limit": 2},
+                    timeout=5.0,
+                )
+                if resp.is_success:
+                    matches = resp.json().get("matches", [])
+                    if matches:
+                        best_m = matches[0]
+                        best_score = float(best_m.get("score", 0.0))
+                        if len(matches) > 1 and matches[1].get("student_name") != best_m.get("student_name"):
+                            if (best_score - float(matches[1].get("score", 0.0))) < self.ambiguity_margin:
+                                return ("Unknown", best_score)
+                        return (str(best_m.get("student_name", "Unknown")), best_score)
+            except Exception as exc:
+                logger.warning("Qdrant face search failed; falling back if local store exists: %s", exc)
+            if self.embedding_store is None or not self.embedding_store.embeddings:
+                return ("Unknown", 0.0)
 
         student_scores: list[tuple[str, float]] = []
 
@@ -1381,24 +1414,25 @@ def main() -> None:
     )
 
 
-    # ========================================================
-    # 1. Load registered students
-    # ========================================================
-
-    embedding_store = EmbeddingStore(
-        embeddings_file=EMBEDDINGS_FILE
-    )
-
-    embedding_store.load()
-
-
-    # ========================================================
-    # 2. Create face recognizer
-    # ========================================================
+    qdrant_mode = os.getenv("MCMT_QDRANT_FACE_SEARCH", "false").strip().lower() == "true"
+    embedding_store: Optional[EmbeddingStore] = None
+    if EMBEDDINGS_FILE.is_file():
+        embedding_store = EmbeddingStore(embeddings_file=EMBEDDINGS_FILE)
+        embedding_store.load()
+    elif not qdrant_mode:
+        raise FileNotFoundError(
+            f"Registered embeddings file not found: {EMBEDDINGS_FILE}"
+        )
+    else:
+        logger.warning(
+            "Local embeddings file not found (%s); matching faces against Qdrant.",
+            EMBEDDINGS_FILE,
+        )
 
     recognizer = FaceRecognizer(
         embedding_store=embedding_store,
         threshold=RECOGNITION_THRESHOLD,
+        use_qdrant_search=qdrant_mode,
     )
 
 

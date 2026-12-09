@@ -1,5 +1,5 @@
 from pydantic import BaseModel, Field
-from typing import List
+from typing import List, Optional
 
 # ---------------------------------------------------------
 # DEV 2: Kavya's Ingestion Payloads (Edge Camera Tracking)
@@ -63,3 +63,11 @@ class TrajectoryResponse(BaseModel):
     camera_sequence: List[str]
     total_observations: int
     segments: List[TrajectorySegment]
+
+
+class IdentityAnchorRequest(BaseModel):
+    student_name: str
+    student_roll_no: Optional[str] = None
+    camera_id: str = "Cam_01_Classroom"
+    timestamp: float
+    window_seconds: float = 15.0

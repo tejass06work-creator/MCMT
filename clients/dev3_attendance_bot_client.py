@@ -110,3 +110,37 @@ class AttendanceBotClient:
         response = self._client.get("/api/v1/bot/live")
         response.raise_for_status()
         return response.json()
+
+    def get_students(self) -> List[Dict[str, Any]]:
+        """List all registered students from PostgreSQL."""
+        response = self._client.get("/api/v1/attendance/students")
+        response.raise_for_status()
+        return response.json()
+
+    def anchor_identity(
+        self,
+        student_name: str,
+        camera_id: str,
+        timestamp: float,
+        student_roll_no: Optional[str] = None,
+        window_seconds: float = 15.0,
+    ) -> Dict[str, Any]:
+        """Anchor an anonymous/provisional tracklet at camera_id to a student's name."""
+        response = self._client.post(
+            "/api/v1/tracking/anchor",
+            json={
+                "student_name": student_name,
+                "student_roll_no": student_roll_no,
+                "camera_id": camera_id,
+                "timestamp": timestamp,
+                "window_seconds": window_seconds,
+            },
+        )
+        response.raise_for_status()
+        return response.json()
+
+    def get_trajectory(self, global_id: str) -> Dict[str, Any]:
+        """Fetch chronological cross-camera trajectory segments for a student."""
+        response = self._client.get(f"/api/v1/tracking/trajectory/{global_id}")
+        response.raise_for_status()
+        return response.json()

@@ -32,7 +32,7 @@ load_dotenv(PROJECT_ROOT / ".env")
 
 logger = logging.getLogger("nlp_parser")
 
-Intent = Literal["locate_person", "unknown"]
+Intent = Literal["locate_person", "campus_presence", "trajectory", "unknown"]
 
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
 OPENAI_MODEL = os.getenv("NLP_MODEL", "gpt-4o-mini")
@@ -192,9 +192,42 @@ def unknown_response() -> ParsedQuery:
 # ============================================================
 
 def parse_with_rules(message: str) -> ParsedQuery:
-    """Extract location intent and student name using patterns."""
+    """Extract location, campus presence, or trajectory intent and student name."""
 
     normalized = re.sub(r"\s+", " ", message.strip()).rstrip("?.!, ")
+
+    # 1. Trajectory queries ("Path of Tejas", "Trajectory of Arjun", "Show path for Meera")
+    trajectory_patterns = [
+        r"\b(?:show\s+(?:me\s+)?)?(?:the\s+)?(?:trajectory|path|route|history)\s+(?:of|for)\s+(.+?)$",
+        r"\b(?:trace|reconstruct)\s+(?:the\s+)?(?:path|trajectory)\s+(?:of|for)\s+(.+?)$",
+    ]
+    for pattern in trajectory_patterns:
+        match = re.search(pattern, normalized, flags=re.IGNORECASE)
+        if match:
+            student_name = clean_student_name(match.group(1))
+            if student_name:
+                return ParsedQuery(
+                    intent="trajectory",
+                    student_name=student_name,
+                    confidence=0.90,
+                    needs_clarification=False,
+                    message="Trajectory query successfully parsed.",
+                )
+            return clarification_response()
+
+    # 2. Campus presence queries ("Who is on campus?", "Who is live?", "Show active students")
+    presence_patterns = [
+        r"\bwho\s+(?:is|are)\s+(?:on\s+campus|live|active|tracked|here)\b",
+        r"\b(?:show|list)\s+(?:all\s+)?(?:live|active)\s+(?:locations|students|targets)\b",
+    ]
+    if any(re.search(p, normalized, flags=re.IGNORECASE) for p in presence_patterns):
+        return ParsedQuery(
+            intent="campus_presence",
+            student_name=None,
+            confidence=0.90,
+            needs_clarification=False,
+            message="Campus presence query parsed.",
+        )
 
     patterns = [
         # Indirect questions: "Can you tell me where Kavya was last seen?" / "Do you know where Rahul is?"

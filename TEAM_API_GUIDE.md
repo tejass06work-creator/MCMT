@@ -375,6 +375,34 @@ Fetches all Qdrant observations tagged with `global_id`, sorts them chronologica
 
 ---
 
+### 6. Anchor Provisional / Unassociated Tracklet to Named Student
+`POST /api/v1/tracking/anchor`
+
+Bridges classroom face recognition with anonymous ICT tracks by finding the closest unassociated or provisional `GID_*` tracklet at `camera_id` within `timestamp ± window_seconds`, relabeling all its Qdrant points across cameras to `student_name`, and promoting its Redis `live_location`.
+
+**Request Body:**
+```json
+{
+  "student_name": "Meera",
+  "student_roll_no": "1BY24A8888",
+  "camera_id": "Cam_01_Classroom",
+  "timestamp": 1796805000.0,
+  "window_seconds": 15.0
+}
+```
+
+**Response (`200 OK`):**
+```json
+{
+  "status": "anchored",
+  "global_id": "Meera",
+  "previous_global_id": "GID_000009",
+  "updated_points": 3
+}
+```
+
+---
+
 ## Dashboard Demo Trigger
 
 ### Trigger 3-Camera Live Simulation

@@ -41,6 +41,7 @@ from __future__ import annotations
 import logging
 import math
 import os
+import sys
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -55,28 +56,14 @@ from dotenv import load_dotenv
 from google.oauth2.service_account import Credentials
 
 
-# ============================================================
-# PROJECT PATHS
-# ============================================================
-
-# attendance_manager.py
-#
-# project/
-#   src/
-#       logic/
-#           attendance_manager.py
-#
-# parents[0] -> logic
-# parents[1] -> src
-# parents[2] -> project root
-
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+REPO_ROOT = PROJECT_ROOT.parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
+from config.loader import get_api_base_url, resolve_camera_id
 
-# ============================================================
-# ENVIRONMENT
-# ============================================================
-
+load_dotenv(REPO_ROOT / ".env")
 load_dotenv(PROJECT_ROOT / ".env")
 
 
@@ -122,9 +109,10 @@ GOOGLE_WORKSHEET_NAME = os.getenv(
 # ------------------------------------------------------------
 
 API_BASE_URL = (
-    os.getenv("API_BASE_URL")
+    os.getenv("MCMT_API_URL")
+    or os.getenv("API_BASE_URL")
     or os.getenv("BACKEND_API_URL")
-    or "http://localhost:8000"
+    or get_api_base_url()
 ).strip().rstrip("/")
 
 API_TIMEOUT_SECONDS = float(
@@ -155,13 +143,10 @@ API_RETRY_DELAY_SECONDS = float(
 # Attendance
 # ------------------------------------------------------------
 
-# Project specification:
-# 3600 seconds = 1 hour
 CACHE_TTL_SECONDS = int(
-    os.getenv(
-        "ATTENDANCE_CACHE_TTL",
-        "3600",
-    )
+    os.getenv("ATTENDANCE_COOLDOWN_SECONDS")
+    or os.getenv("ATTENDANCE_CACHE_TTL")
+    or "300"
 )
 
 # Prevent unbounded memory growth.
@@ -191,26 +176,13 @@ GOOGLE_SCOPES = [
 class AttendanceEvent:
     """
     Represents one confirmed face-recognition event.
-
-    Attributes
-    ----------
-    student_name:
-        Registered student's name.
-
-    confidence:
-        Face recognition confidence/similarity.
-
-    timestamp:
-        UTC timestamp of recognition.
-
-    camera_id:
-        Camera that produced the recognition.
     """
 
     student_name: str
     confidence: float
     timestamp: datetime
     camera_id: str = "classroom_entrance"
+    student_roll_no: Optional[str] = None
 
 
 # ============================================================
@@ -377,17 +349,59 @@ class AttendanceBackendClient:
         timeout: float = API_TIMEOUT_SECONDS,
         max_retries: int = API_MAX_RETRIES,
         retry_delay: float = API_RETRY_DELAY_SECONDS,
+        roll_map: Optional[dict[str, str]] = None,
+        anchor_on_mark: bool = True,
     ) -> None:
 
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self.max_retries = max(0, max_retries)
         self.retry_delay = max(0.0, retry_delay)
+        self.roll_map: dict[str, str] = {
+            k.strip().lower(): v.strip()
+            for k, v in (roll_map or {}).items()
+            if k and v
+        }
+        self.anchor_on_mark = anchor_on_mark
 
         self.endpoint = (
             f"{self.base_url}"
             "/api/v1/attendance/mark"
         )
+
+    def _resolve_roll_number(
+        self,
+        student_name: str,
+        explicit_roll_no: Optional[str] = None,
+    ) -> Optional[str]:
+        if explicit_roll_no and explicit_roll_no.strip():
+            return explicit_roll_no.strip()
+
+        key = student_name.strip().lower()
+        if key in self.roll_map:
+            return self.roll_map[key]
+
+        # Avoid network lookups when running unit tests against http://testserver
+        if "testserver" in self.base_url or "mock" in self.base_url:
+            return None
+
+        try:
+            resp = httpx.get(
+                f"{self.base_url}/api/v1/attendance/students",
+                timeout=min(self.timeout, 5.0),
+            )
+            if resp.is_success:
+                students = resp.json()
+                if isinstance(students, list):
+                    for s in students:
+                        s_name = str(s.get("name", "")).strip().lower()
+                        s_roll = str(s.get("roll_number", "")).strip()
+                        if s_name and s_roll:
+                            self.roll_map[s_name] = s_roll
+                    return self.roll_map.get(key)
+        except Exception as exc:
+            logger.debug("Could not resolve roll_number from /students: %s", exc)
+        return None
 
     # ========================================================
     # PAYLOAD
@@ -396,19 +410,20 @@ class AttendanceBackendClient:
     @staticmethod
     def _build_payload(
         event: AttendanceEvent,
+        resolved_roll_no: Optional[str] = None,
     ) -> dict[str, Any]:
         """
         Build the attendance payload sent to FastAPI.
-
-        This method is intentionally isolated so that the
-        payload can easily be changed when the backend
-        Pydantic schema is finalized by Tejas.
-
-        NOTE (Contract Alignment Dependency):
-            Currently sends {student_name, confidence, timestamp, camera_id},
-            whereas api_adapter.py also includes "status": "PRESENT".
-            Final field list must be confirmed against Tejas's FastAPI schema.
+        Uses canonical AttendanceRequest when student_roll_no is known.
         """
+        roll_no = resolved_roll_no or event.student_roll_no
+        if roll_no:
+            return {
+                "student_roll_no": roll_no,
+                "camera_id": resolve_camera_id(event.camera_id),
+                "confidence_score": float(event.confidence),
+                "timestamp": float(event.timestamp.timestamp()),
+            }
 
         return {
             "student_name": event.student_name,
@@ -416,6 +431,34 @@ class AttendanceBackendClient:
             "timestamp": event.timestamp.isoformat(),
             "camera_id": event.camera_id,
         }
+
+    def _anchor_identity_best_effort(
+        self,
+        event: AttendanceEvent,
+        roll_no: str,
+    ) -> None:
+        if not self.anchor_on_mark or "testserver" in self.base_url or "mock" in self.base_url:
+            return
+        try:
+            anchor_resp = httpx.post(
+                f"{self.base_url}/api/v1/tracking/anchor",
+                json={
+                    "student_name": event.student_name,
+                    "student_roll_no": roll_no,
+                    "camera_id": resolve_camera_id(event.camera_id),
+                    "timestamp": float(event.timestamp.timestamp()),
+                    "window_seconds": 15.0,
+                },
+                timeout=min(self.timeout, 5.0),
+            )
+            if anchor_resp.is_success:
+                logger.info(
+                    "Identity anchor result | student=%s | resp=%s",
+                    event.student_name,
+                    anchor_resp.json(),
+                )
+        except Exception as exc:
+            logger.warning("Best-effort identity anchor failed for %s: %s", event.student_name, exc)
 
     # ========================================================
     # SEND EVENT
@@ -436,7 +479,11 @@ class AttendanceBackendClient:
             If all attempts fail.
         """
 
-        payload = self._build_payload(event)
+        resolved_roll_no = self._resolve_roll_number(
+            event.student_name,
+            event.student_roll_no,
+        )
+        payload = self._build_payload(event, resolved_roll_no=resolved_roll_no)
 
         total_attempts = self.max_retries + 1
 
@@ -469,6 +516,9 @@ class AttendanceBackendClient:
                     event.student_name,
                     response.status_code,
                 )
+
+                if resolved_roll_no:
+                    self._anchor_identity_best_effort(event, resolved_roll_no)
 
                 return
 
@@ -600,7 +650,7 @@ class AttendanceManager:
 
     def __init__(
         self,
-        sheets_service: GoogleSheetsAttendance,
+        sheets_service: Optional[GoogleSheetsAttendance],
         backend_client: Optional[
             AttendanceBackendClient
         ] = None,
@@ -690,6 +740,7 @@ class AttendanceManager:
         confidence: float,
         camera_id: str = "classroom_entrance",
         timestamp: Optional[datetime] = None,
+        student_roll_no: Optional[str] = None,
     ) -> bool:
         """
         Process one confirmed face-recognition event.
@@ -796,6 +847,7 @@ class AttendanceManager:
             confidence=confidence,
             timestamp=timestamp,
             camera_id=camera_id,
+            student_roll_no=student_roll_no,
         )
 
         logger.info(
@@ -843,26 +895,21 @@ class AttendanceManager:
             # GOOGLE SHEETS
             # ====================================================
 
-            try:
-
-                self.sheets_service.mark_attendance(
-                    event
-                )
-
-            except Exception:
-
-                logger.exception(
-                    "Google Sheets persistence failed | "
-                    "student=%s",
+            if self.sheets_service is not None:
+                try:
+                    self.sheets_service.mark_attendance(event)
+                except Exception:
+                    logger.exception(
+                        "Google Sheets persistence failed | "
+                        "student=%s",
+                        student_name,
+                    )
+                    raise
+            else:
+                logger.debug(
+                    "Google Sheets disabled; persisting attendance via backend only | student=%s",
                     student_name,
                 )
-
-                # DO NOT add student to cache.
-                #
-                # The finally block releases the in-flight reservation
-                # so the next recognition event can retry safely.
-
-                raise
 
             # ====================================================
             # BACKEND
@@ -993,12 +1040,19 @@ def create_attendance_manager() -> AttendanceManager:
     Create the complete attendance manager using
     project configuration.
     """
-
-    sheets_service = GoogleSheetsAttendance(
-        credentials_file=CREDENTIALS_FILE,
-        spreadsheet_name=GOOGLE_SHEET_NAME,
-        worksheet_name=GOOGLE_WORKSHEET_NAME,
-    )
+    gsheet_enabled = os.getenv("GSHEET_ENABLED", "true").strip().lower() != "false"
+    sheets_service: Optional[GoogleSheetsAttendance] = None
+    if gsheet_enabled and CREDENTIALS_FILE.is_file():
+        sheets_service = GoogleSheetsAttendance(
+            credentials_file=CREDENTIALS_FILE,
+            spreadsheet_name=GOOGLE_SHEET_NAME,
+            worksheet_name=GOOGLE_WORKSHEET_NAME,
+        )
+    elif gsheet_enabled:
+        logger.warning(
+            "Google Sheets credentials not found at %s; running with PostgreSQL backend only.",
+            CREDENTIALS_FILE,
+        )
 
     backend_client = AttendanceBackendClient(
         base_url=API_BASE_URL,
