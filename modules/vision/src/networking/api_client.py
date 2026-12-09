@@ -1,38 +1,94 @@
 import concurrent.futures
-from typing import List, Dict, Any
-import requests
+import logging
+import sys
+import time
+from pathlib import Path
+from typing import List, Optional
+
+import httpx
+
+REPO_ROOT = Path(__file__).resolve().parents[4]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from clients.dev2_vision_client import VisionTrackingClient
+from config.loader import get_api_base_url, resolve_camera_id
+
+logger = logging.getLogger("vision.api_client")
+
+
+def _derive_base_url(endpoint_url: Optional[str]) -> str:
+    if not endpoint_url or not endpoint_url.strip():
+        return get_api_base_url()
+    cleaned = endpoint_url.strip().rstrip("/")
+    suffix = "/api/v1/tracking/update"
+    if cleaned.endswith(suffix):
+        return cleaned[: -len(suffix)]
+    return cleaned
 
 
 class BackendClient:
     def __init__(
         self,
-        endpoint_url: str = "http://localhost:8000/api/v1/tracking/update",
-        timeout: float = 2.0
+        endpoint_url: Optional[str] = None,
+        timeout: float = 5.0,
+        max_retries: int = 1,
     ):
-        self.endpoint_url = endpoint_url
+        self.base_url = _derive_base_url(endpoint_url)
+        self.endpoint_url = f"{self.base_url}/api/v1/tracking/update"
         self.timeout = timeout
+        self.max_retries = max(0, max_retries)
 
-        # Thread pool for asynchronous API requests
-        self.executor = concurrent.futures.ThreadPoolExecutor(max_workers=3)
+        # Single-worker executor preserves per-camera tracklet order and thread safety for httpx.Client
+        self.executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        self.client = VisionTrackingClient(base_url=self.base_url, timeout=self.timeout)
 
-        # Reuse HTTP connection
-        self.session = requests.Session()
-
-    def _send_request(self, payload: Dict[str, Any]) -> None:
-        """Send tracking data to the FastAPI backend."""
-
-        try:
-            response = self.session.post(
-                self.endpoint_url,
-                json=payload,
-                timeout=self.timeout
-            )
-
-            if response.status_code not in (200, 201, 202):
-                print(f"Backend error: HTTP {response.status_code}")
-
-        except requests.exceptions.RequestException as e:
-            print(f"Request failed: {e}")
+    def _send_request(
+        self,
+        camera_id: str,
+        local_track_id: int,
+        timestamp: float,
+        bbox: List[int],
+        appearance_vector: List[float],
+    ) -> None:
+        """Send tracking data to the FastAPI backend via VisionTrackingClient with retry."""
+        for attempt in range(self.max_retries + 1):
+            try:
+                self.client.push_tracklet(
+                    camera_id=camera_id,
+                    local_track_id=local_track_id,
+                    timestamp=timestamp,
+                    bbox=bbox,
+                    appearance_vector=appearance_vector,
+                )
+                return
+            except httpx.HTTPStatusError as exc:
+                logger.warning(
+                    "Backend rejected tracklet | cam=%s track=%s status=%s detail=%s",
+                    camera_id,
+                    local_track_id,
+                    exc.response.status_code,
+                    exc.response.text[:200],
+                )
+                return
+            except (httpx.TimeoutException, httpx.RequestError) as exc:
+                if attempt < self.max_retries:
+                    time.sleep(0.25)
+                    continue
+                logger.warning(
+                    "Tracklet push failed after %d attempt(s) | cam=%s track=%s err=%s",
+                    attempt + 1,
+                    camera_id,
+                    local_track_id,
+                    exc,
+                )
+            except Exception:
+                logger.exception(
+                    "Unexpected error pushing tracklet | cam=%s track=%s",
+                    camera_id,
+                    local_track_id,
+                )
+                return
 
     def send_tracklet(
         self,
@@ -40,42 +96,40 @@ class BackendClient:
         local_track_id: int,
         timestamp: float,
         bbox: List[int],
-        appearance_vector: List[float]
+        appearance_vector: List[float],
     ) -> None:
         """
-        Send one person's tracking information to the backend.
-
-        Expected data:
-        - camera_id: string
-        - local_track_id: integer
-        - timestamp: float
-        - bbox: exactly 4 integers [x1, y1, x2, y2]
-        - appearance_vector: exactly 256 floats
+        Validate and asynchronously push one tracklet observation to FastAPI.
         """
-
-        # Validate bounding box
         if len(bbox) != 4:
-            print("Invalid bbox: expected 4 values.")
+            logger.warning("Invalid bbox: expected 4 values, got %d", len(bbox))
             return
 
-        # Validate Re-ID embedding
         if len(appearance_vector) != 256:
-            print("Invalid appearance vector: expected 256 values.")
+            logger.warning(
+                "Invalid appearance vector: expected 256 values, got %d",
+                len(appearance_vector),
+            )
             return
 
-        # Create payload according to TrackletPayload schema
-        payload = {
-            "camera_id": camera_id,
-            "local_track_id": local_track_id,
-            "timestamp": timestamp,
-            "bbox": bbox,
-            "appearance_vector": appearance_vector
-        }
+        canonical_cam = resolve_camera_id(camera_id)
+        clean_bbox = [int(coord) for coord in bbox]
+        clean_vec = [float(v) for v in appearance_vector]
 
-        # Send without blocking the tracking pipeline
-        self.executor.submit(self._send_request, payload)
+        self.executor.submit(
+            self._send_request,
+            canonical_cam,
+            int(local_track_id),
+            float(timestamp),
+            clean_bbox,
+            clean_vec,
+        )
+
+    def flush_and_close(self) -> None:
+        """Wait for queued tracklet pushes to finish, then close HTTP client."""
+        self.executor.shutdown(wait=True)
+        self.client.close()
 
     def close(self) -> None:
-        """Shut down the background worker threads."""
-        self.executor.shutdown(wait=False)
-        self.session.close()
+        """Shut down the background worker and HTTP client cleanly."""
+        self.flush_and_close()

@@ -1,74 +1,152 @@
 import argparse
+import os
+import sys
 import time
-import cv2
-import yaml
+from pathlib import Path
+from typing import Optional
 
+import cv2
+import torch
+import yaml
+from dotenv import load_dotenv
+
+VISION_ROOT = Path(__file__).resolve().parent
+REPO_ROOT = VISION_ROOT.parents[1]
+
+for _p in (str(REPO_ROOT), str(VISION_ROOT)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+load_dotenv(REPO_ROOT / ".env")
+
+from config.loader import get_api_base_url, resolve_camera_id
 from src.detectors.yolo_infer import PersonDetector
-from src.trackers.bytetrack_impl import ByteTrackTracker
 from src.extractors.osnet_infer import OSNetExtractor
 from src.networking.api_client import BackendClient
+from src.trackers.bytetrack_impl import ByteTrackTracker
 
 
-def load_config(config_path: str = "config/camera_config.yaml") -> dict:
-    with open(config_path, "r") as f:
-        return yaml.safe_load(f)
+def load_config(config_path: Optional[str] = None) -> dict:
+    if config_path:
+        p = Path(config_path)
+        if not p.is_file():
+            p = VISION_ROOT / config_path
+    else:
+        p = VISION_ROOT / "config" / "camera_config.yaml"
+    with p.open("r", encoding="utf-8") as f:
+        return yaml.safe_load(f) or {}
 
 
 def parse_args():
     parser = argparse.ArgumentParser(description="MCMT Edge Vision Pipeline")
     parser.add_argument(
+        "--config",
+        type=str,
+        default=None,
+        help="Optional path to camera_config.yaml",
+    )
+    parser.add_argument(
         "--camera-id",
         type=str,
         default=None,
-        help="Override camera_id (e.g., Cam_01_Entrance or Cam_02_Corridor)"
+        help="Override camera_id (aliases like Cam_01_Classroom_Entrance auto-resolve)",
     )
     parser.add_argument(
         "--source",
         type=str,
         default=None,
-        help="Override video source: webcam index (0, 1), RTSP URL, or path to .mp4 video"
+        help="Override video source: webcam index (0, 1), RTSP URL, or path to .mp4 video",
     )
     parser.add_argument(
         "--backend-url",
         type=str,
         default=None,
-        help="Override FastAPI backend endpoint URL"
+        help="Override FastAPI backend endpoint URL or base URL",
+    )
+    parser.add_argument(
+        "--frame-skip",
+        type=int,
+        default=None,
+        help="Process every Nth frame (default from camera_config.yaml)",
+    )
+    parser.add_argument(
+        "--reid-interval",
+        type=int,
+        default=None,
+        help="Extract fresh OSNet vector every N frames per track (default from camera_config.yaml)",
     )
     parser.add_argument(
         "--no-gui",
+        "--headless",
+        dest="headless",
         action="store_true",
-        help="Run headless without OpenCV imshow window (useful when running 3+ cameras)"
+        help="Run headless without OpenCV imshow window",
     )
     return parser.parse_args()
 
 
 def main():
     args = parse_args()
-    config = load_config()
+    config = load_config(args.config)
 
     cam_cfg = config.get("camera", {})
     model_cfg = config.get("models", {})
     backend_cfg = config.get("backend", {})
 
-    # Apply CLI overrides if provided, otherwise fall back to camera_config.yaml
-    camera_id = args.camera_id if args.camera_id is not None else cam_cfg.get("camera_id", "Cam_01_Classroom_Entrance")
+    raw_camera_id = (
+        args.camera_id
+        if args.camera_id is not None
+        else cam_cfg.get("camera_id", "Cam_01_Classroom")
+    )
+    camera_id = resolve_camera_id(raw_camera_id)
+
     source = args.source if args.source is not None else cam_cfg.get("source", 0)
-    update_url = args.backend_url if args.backend_url is not None else backend_cfg.get("update_url", "http://localhost:8000/api/v1/tracking/update")
+    env_api_url = os.getenv("MCMT_API_URL") or os.getenv("API_BASE_URL")
+    if args.backend_url is not None:
+        update_url = args.backend_url
+    elif env_api_url and env_api_url.strip():
+        update_url = f"{get_api_base_url()}/api/v1/tracking/update"
+    else:
+        update_url = backend_cfg.get(
+            "update_url", f"{get_api_base_url()}/api/v1/tracking/update"
+        )
 
-    frame_skip = cam_cfg.get("frame_skip", 3)
+    headless = bool(args.headless or cam_cfg.get("headless", False))
+    frame_skip = args.frame_skip if args.frame_skip is not None else cam_cfg.get("frame_skip", 3)
     target_dims = tuple(cam_cfg.get("resize_dims", [640, 640]))
-    reid_interval = model_cfg.get("reid_interval", 10)
+    reid_interval = (
+        args.reid_interval
+        if args.reid_interval is not None
+        else model_cfg.get("reid_interval", 10)
+    )
 
-    print(f"[*] Initializing Vision Pipeline for [{camera_id}]...")
-    print(f"[*] Stream Source: {source} | Frame Skip: {frame_skip} | Re-ID Interval: {reid_interval}")
+    print(f"[*] Initializing Vision Pipeline for [{camera_id}] (raw={raw_camera_id})...")
+    print(
+        f"[*] Stream Source: {source} | Frame Skip: {frame_skip} | "
+        f"Re-ID Interval: {reid_interval} | Headless: {headless}"
+    )
+    print(f"[*] Backend Target: {update_url} | CUDA Available: {torch.cuda.is_available()}")
+
+    if torch.cuda.is_available():
+        torch.cuda.reset_peak_memory_stats()
 
     detector = PersonDetector(
-        model_path=model_cfg.get("yolo_weights", "yolov8n.pt"),
+        model_path=model_cfg.get("yolo_weights", "weights/yolov8n.pt"),
         conf_thresh=model_cfg.get("confidence_threshold", 0.5),
-        iou_thresh=model_cfg.get("nms_threshold", 0.45)
+        iou_thresh=model_cfg.get("nms_threshold", 0.45),
+        imgsz=model_cfg.get("imgsz", 640),
+        use_fp16=model_cfg.get("half", True),
     )
     tracker = ByteTrackTracker()
-    extractor = OSNetExtractor(model_name=model_cfg.get("osnet_name", "osnet_x1_0"))
+    extractor = OSNetExtractor(
+        model_name=model_cfg.get("osnet_name", "osnet_x1_0"),
+        proj_weights_path=(
+            VISION_ROOT / model_cfg["osnet_proj_weights"]
+            if model_cfg.get("osnet_proj_weights")
+            else None
+        ),
+        use_fp16=model_cfg.get("half", True),
+    )
     client = BackendClient(endpoint_url=update_url)
 
     # Convert numeric string (e.g., "0" or "1") to integer for OpenCV webcam capture
@@ -78,6 +156,7 @@ def main():
     cap = cv2.VideoCapture(source)
     if not cap.isOpened():
         print(f"[!] Error [{camera_id}]: Could not open video source: {source}")
+        client.close()
         return
 
     track_reid_counter = {}
@@ -110,7 +189,9 @@ def main():
                 last_seen_frame = track_reid_counter.get(track_id, -reid_interval)
                 is_fresh_extraction = False
 
-                if (frame_count - last_seen_frame) >= reid_interval or track_id not in track_embedding_cache:
+                if (
+                    frame_count - last_seen_frame
+                ) >= reid_interval or track_id not in track_embedding_cache:
                     fresh_vec = extractor.extract(resized_frame, bbox)
                     if fresh_vec is not None:
                         track_embedding_cache[track_id] = fresh_vec
@@ -124,30 +205,40 @@ def main():
                         local_track_id=track_id,
                         timestamp=timestamp,
                         bbox=bbox,
-                        appearance_vector=active_vector
+                        appearance_vector=active_vector,
                     )
 
-                if not args.no_gui:
+                if not headless:
                     x1, y1, x2, y2 = bbox
                     cv2.rectangle(resized_frame, (x1, y1), (x2, y2), (0, 255, 0), 2)
                     label = f"{camera_id} | ID: {track_id}"
                     if is_fresh_extraction:
                         label += " [256D]"
-                    cv2.putText(resized_frame, label, (x1, max(20, y1 - 10)),
-                                cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 2)
+                    cv2.putText(
+                        resized_frame,
+                        label,
+                        (x1, max(20, y1 - 10)),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.5,
+                        (0, 255, 0),
+                        2,
+                    )
 
-            if not args.no_gui:
+            if not headless:
                 cv2.imshow(f"MCMT - {camera_id}", resized_frame)
-                if cv2.waitKey(1) & 0xFF == ord('q'):
+                if cv2.waitKey(1) & 0xFF == ord("q"):
                     break
 
     except KeyboardInterrupt:
         print(f"\n[*] [{camera_id}] Interrupted by user.")
     finally:
         cap.release()
-        if not args.no_gui:
+        if not headless:
             cv2.destroyAllWindows()
-        client.close()
+        client.flush_and_close()
+        if torch.cuda.is_available():
+            peak_mb = torch.cuda.max_memory_allocated() / (1024 ** 2)
+            print(f"[*] [{camera_id}] Peak CUDA VRAM allocated: {peak_mb:.2f} MB")
         print(f"[*] [{camera_id}] Vision Pipeline closed cleanly.")
 
 

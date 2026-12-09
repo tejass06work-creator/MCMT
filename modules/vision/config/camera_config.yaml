@@ -1,18 +1,21 @@
 camera:
-  camera_id: "Cam_01_Classroom_Entrance"
-  # Use 0 for your laptop/webcam, or put the path to a test video: "test_video.mp4"
+  camera_id: "Cam_01_Classroom"
+  # Use 0 for webcam, an RTSP URL, or a path to a test video: "test_video.mp4"
   source: 0
   frame_skip: 3
   resize_dims: [640, 640]
+  headless: false
 
 models:
-  yolo_weights: "weights/yolov8m.pt"
+  yolo_weights: "weights/yolov8n.pt"
+  imgsz: 640
+  half: true
   osnet_name: "osnet_x1_0"
-  osnet_weights: "weights/osnet_x1_0.pth"
+  osnet_proj_weights: "weights/osnet_proj_512_256.pt"
   confidence_threshold: 0.5
   nms_threshold: 0.45
   reid_interval: 10
 
 backend:
-  # Tejas's FastAPI endpoint contract
-  update_url: "http://localhost:8000/api/v1/tracking/update"
+  # Resolved via MCMT_API_URL / config/topology.json (defaults to http://localhost:8001)
+  update_url: "http://localhost:8001/api/v1/tracking/update"
