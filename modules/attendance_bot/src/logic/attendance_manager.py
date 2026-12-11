@@ -183,6 +183,7 @@ class AttendanceEvent:
     timestamp: datetime
     camera_id: str = "classroom_entrance"
     student_roll_no: Optional[str] = None
+    face_bbox: Optional[list[int]] = None
 
 
 # ============================================================
@@ -440,15 +441,19 @@ class AttendanceBackendClient:
         if not self.anchor_on_mark or "testserver" in self.base_url or "mock" in self.base_url:
             return
         try:
+            anchor_body: dict[str, Any] = {
+                "student_name": event.student_name,
+                "student_roll_no": roll_no,
+                "camera_id": resolve_camera_id(event.camera_id),
+                "timestamp": float(event.timestamp.timestamp()),
+                "window_seconds": 15.0,
+            }
+            if event.face_bbox is not None and len(event.face_bbox) == 4:
+                anchor_body["face_bbox"] = [int(v) for v in event.face_bbox]
+
             anchor_resp = httpx.post(
                 f"{self.base_url}/api/v1/tracking/anchor",
-                json={
-                    "student_name": event.student_name,
-                    "student_roll_no": roll_no,
-                    "camera_id": resolve_camera_id(event.camera_id),
-                    "timestamp": float(event.timestamp.timestamp()),
-                    "window_seconds": 15.0,
-                },
+                json=anchor_body,
                 timeout=min(self.timeout, 5.0),
             )
             if anchor_resp.is_success:
@@ -741,6 +746,7 @@ class AttendanceManager:
         camera_id: str = "classroom_entrance",
         timestamp: Optional[datetime] = None,
         student_roll_no: Optional[str] = None,
+        face_bbox: Optional[list[int]] = None,
     ) -> bool:
         """
         Process one confirmed face-recognition event.
@@ -848,6 +854,7 @@ class AttendanceManager:
             timestamp=timestamp,
             camera_id=camera_id,
             student_roll_no=student_roll_no,
+            face_bbox=face_bbox,
         )
 
         logger.info(

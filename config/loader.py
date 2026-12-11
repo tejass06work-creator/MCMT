@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 DEFAULT_TOPOLOGY_PATH = Path(__file__).resolve().parent / "topology.json"
+DEFAULT_ROSTER_PATH = Path(__file__).resolve().parent / "student_roster.json"
 
 
 @lru_cache(maxsize=4)
@@ -15,6 +16,17 @@ def load_topology_config(config_path: Optional[str | Path] = None) -> Dict[str, 
     path = Path(config_path) if config_path else DEFAULT_TOPOLOGY_PATH
     with path.open("r", encoding="utf-8") as fh:
         return json.load(fh)
+
+
+@lru_cache(maxsize=4)
+def load_student_roster(roster_path: Optional[str | Path] = None) -> Dict[str, Dict[str, str]]:
+    """Load the folder-name -> {name, roll_number} mapping JSON if present."""
+    path = Path(roster_path) if roster_path else DEFAULT_ROSTER_PATH
+    if not path.is_file():
+        return {}
+    with path.open("r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    return data if isinstance(data, dict) else {}
 
 
 def get_api_base_url(config_path: Optional[str | Path] = None) -> str:
@@ -32,10 +44,17 @@ def resolve_camera_id(
 ) -> str:
     """Map legacy or module-specific camera aliases to the canonical camera ID."""
     cleaned = raw_camera_id.strip()
+    lowered = cleaned.lower()
     cfg = load_topology_config(config_path)
     for cam in cfg.get("cameras", []):
         canonical = cam["id"]
         if cleaned == canonical or cleaned in cam.get("aliases", []):
+            return canonical
+    for cam in cfg.get("cameras", []):
+        canonical = cam["id"]
+        if lowered == canonical.lower() or any(
+            lowered == str(alias).strip().lower() for alias in cam.get("aliases", [])
+        ):
             return canonical
     return cleaned
 

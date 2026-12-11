@@ -124,18 +124,19 @@ class AttendanceBotClient:
         timestamp: float,
         student_roll_no: Optional[str] = None,
         window_seconds: float = 15.0,
+        face_bbox: Optional[List[int]] = None,
     ) -> Dict[str, Any]:
         """Anchor an anonymous/provisional tracklet at camera_id to a student's name."""
-        response = self._client.post(
-            "/api/v1/tracking/anchor",
-            json={
-                "student_name": student_name,
-                "student_roll_no": student_roll_no,
-                "camera_id": camera_id,
-                "timestamp": timestamp,
-                "window_seconds": window_seconds,
-            },
-        )
+        body: Dict[str, Any] = {
+            "student_name": student_name,
+            "student_roll_no": student_roll_no,
+            "camera_id": camera_id,
+            "timestamp": timestamp,
+            "window_seconds": window_seconds,
+        }
+        if face_bbox is not None:
+            body["face_bbox"] = face_bbox
+        response = self._client.post("/api/v1/tracking/anchor", json=body)
         response.raise_for_status()
         return response.json()
 

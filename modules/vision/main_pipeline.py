@@ -2,6 +2,7 @@ import argparse
 import os
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -82,6 +83,18 @@ def parse_args():
         action="store_true",
         help="Run headless without OpenCV imshow window",
     )
+    parser.add_argument(
+        "--base-timestamp",
+        type=float,
+        default=None,
+        help="Optional UTC Unix epoch start timestamp for synchronized offline video playback",
+    )
+    parser.add_argument(
+        "--save-annotated",
+        type=str,
+        default=None,
+        help="Optional path to write an annotated .mp4 playback copy (e.g. logs/cam1_vision.mp4)",
+    )
     return parser.parse_args()
 
 
@@ -159,25 +172,61 @@ def main():
         client.close()
         return
 
+    is_video_file = isinstance(source, str) and Path(source).is_file()
+    video_fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+    if video_fps <= 0.0:
+        video_fps = 30.0
+
+    writer = None
+    if args.save_annotated:
+        out_path = Path(args.save_annotated)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_fps = max(1.0, video_fps / max(1, frame_skip))
+        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+        writer = cv2.VideoWriter(str(out_path), fourcc, out_fps, target_dims)
+
+    window_name = f"MCMT - {camera_id}"
+    if not headless:
+        cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
+        cv2.resizeWindow(window_name, 960, 540)
+
     track_reid_counter = {}
     track_embedding_cache = {}
     frame_count = 0
+    processed_count = 0
+    t_proc_start = time.time()
 
-    print(f"[*] [{camera_id}] Pipeline running. Press 'q' in window (or Ctrl+C in terminal) to exit.")
+    print(
+        f"[*] [{camera_id}] Pipeline running (video_fps={video_fps:.2f}, "
+        f"base_ts={args.base_timestamp}). Press 'q' in window (or Ctrl+C in terminal) to exit."
+    )
 
     try:
         while True:
+            if is_video_file and (frame_count + 1) % frame_skip != 0:
+                if not cap.grab():
+                    print(f"[*] [{camera_id}] Video stream ended.")
+                    break
+                frame_count += 1
+                continue
+
             ret, frame = cap.read()
-            if not ret:
+            if not ret or frame is None:
                 print(f"[*] [{camera_id}] Stream ended or frame read failed.")
                 break
 
+            frame_idx = frame_count
             frame_count += 1
             if frame_count % frame_skip != 0:
                 continue
 
+            processed_count += 1
             resized_frame = cv2.resize(frame, target_dims)
-            timestamp = time.time()
+            timestamp = (
+                args.base_timestamp + (frame_idx / video_fps)
+                if args.base_timestamp is not None
+                else time.time()
+            )
 
             results = detector.track(resized_frame)
             active_tracks = tracker.parse_tracks(results)
@@ -208,7 +257,7 @@ def main():
                         appearance_vector=active_vector,
                     )
 
-                if not headless:
+                if not headless or writer is not None:
                     x1, y1, x2, y2 = bbox
                     cv2.rectangle(resized_frame, (x1, y1), (x2, y2), (0, 255, 0), 2)
                     label = f"{camera_id} | ID: {track_id}"
@@ -224,15 +273,34 @@ def main():
                         2,
                     )
 
-            if not headless:
-                cv2.imshow(f"MCMT - {camera_id}", resized_frame)
-                if cv2.waitKey(1) & 0xFF == ord("q"):
-                    break
+            if not headless or writer is not None:
+                elapsed = max(0.001, time.time() - t_proc_start)
+                proc_fps = processed_count / elapsed
+                ts_utc = datetime.fromtimestamp(timestamp, tz=timezone.utc).strftime("%H:%M:%S")
+                banner = f"{camera_id} | Tracks: {len(active_tracks)} | Proc FPS: {proc_fps:.1f} | {ts_utc} UTC"
+                cv2.rectangle(resized_frame, (0, 0), (target_dims[0], 28), (15, 23, 42), -1)
+                cv2.putText(
+                    resized_frame,
+                    banner,
+                    (8, 19),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.48,
+                    (56, 189, 248),
+                    1,
+                )
+                if writer is not None:
+                    writer.write(resized_frame)
+                if not headless:
+                    cv2.imshow(window_name, resized_frame)
+                    if cv2.waitKey(1) & 0xFF == ord("q"):
+                        break
 
     except KeyboardInterrupt:
         print(f"\n[*] [{camera_id}] Interrupted by user.")
     finally:
         cap.release()
+        if writer is not None:
+            writer.release()
         if not headless:
             cv2.destroyAllWindows()
         client.flush_and_close()

@@ -141,10 +141,10 @@ async def _run_campus_walk_simulation(student_name: str, roll_number: str) -> No
             transition_time_seconds=45,
         )
 
-        # t = 5.0s: Cafeteria
+        # t = 5.0s: Elevator
         await asyncio.sleep(2.5)
         await _push_and_merge_hop(
-            camera_id="Cam_03_Cafeteria",
+            camera_id="Cam_03_Elevator",
             local_track_id=303,
             bbox=[210, 180, 380, 560],
             appearance_vector=appearance_vec,

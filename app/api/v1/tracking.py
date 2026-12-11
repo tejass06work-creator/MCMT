@@ -310,10 +310,30 @@ async def anchor_identity(payload: IdentityAnchorRequest):
             "updated_points": 0,
         }
 
-    chosen = min(
-        candidates,
-        key=lambda p: abs(float(p.payload.get("timestamp", 0.0)) - payload.timestamp),
-    )
+    if payload.face_bbox and len(payload.face_bbox) == 4:
+        fx1, fy1, fx2, fy2 = (float(v) for v in payload.face_bbox)
+        cx = (fx1 + fx2) / 2.0
+        cy = (fy1 + fy2) / 2.0
+        face_area = max(1.0, max(0.0, fx2 - fx1) * max(0.0, fy2 - fy1))
+
+        def _candidate_rank(p) -> tuple[int, float, float]:
+            dt = abs(float(p.payload.get("timestamp", 0.0)) - payload.timestamp)
+            pb = p.payload.get("bbox")
+            if not isinstance(pb, (list, tuple)) or len(pb) != 4:
+                return (1, 0.0, dt)
+            px1, py1, px2, py2 = (float(v) for v in pb)
+            contains = 0 if (px1 <= cx <= px2 and py1 <= cy <= py2) else 1
+            inter_w = max(0.0, min(px2, fx2) - max(px1, fx1))
+            inter_h = max(0.0, min(py2, fy2) - max(py1, fy1))
+            iof = (inter_w * inter_h) / face_area
+            return (contains, -round(iof, 6), dt)
+
+        chosen = min(candidates, key=_candidate_rank)
+    else:
+        chosen = min(
+            candidates,
+            key=lambda p: abs(float(p.payload.get("timestamp", 0.0)) - payload.timestamp),
+        )
     old_gid = chosen.payload.get("global_id")
     chosen_local_track_id = int(chosen.payload["local_track_id"])
 

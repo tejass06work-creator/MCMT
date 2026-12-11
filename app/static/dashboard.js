@@ -1,5 +1,5 @@
 (() => {
-  const CAMERAS = ["Cam_01_Classroom", "Cam_02_Corridor", "Cam_03_Cafeteria"];
+  const CAMERAS = ["Cam_01_Classroom", "Cam_02_Corridor", "Cam_03_Elevator"];
   const REFRESH_INTERVAL_MS = 3000;
 
   let autoRefresh = true;
@@ -96,12 +96,13 @@
     const byCamera = {
       Cam_01_Classroom: [],
       Cam_02_Corridor: [],
-      Cam_03_Cafeteria: [],
+      Cam_03_Elevator: [],
     };
 
     for (const loc of locations) {
-      if (byCamera[loc.last_known_location]) {
-        byCamera[loc.last_known_location].push(loc.student_name);
+      const cam = loc.last_known_location === "Cam_03_Cafeteria" ? "Cam_03_Elevator" : loc.last_known_location;
+      if (byCamera[cam]) {
+        byCamera[cam].push(loc.student_name);
       }
     }
 
@@ -408,7 +409,7 @@
   async function triggerLiveDemo() {
     el.runDemoBtn.disabled = true;
     el.demoBanner.classList.add("visible");
-    el.demoBannerText.textContent = "Simulating walk across 3 cameras (Classroom -> Corridor -> Cafeteria)...";
+    el.demoBannerText.textContent = "Simulating walk across 3 cameras (Classroom -> Corridor -> Elevator)...";
 
     try {
       const res = await fetchJson("/api/v1/demo/simulate", {

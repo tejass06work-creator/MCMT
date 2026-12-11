@@ -29,6 +29,7 @@ MCMT_Face_Attendance_NLP/
 
 from __future__ import annotations
 
+import argparse
 import json
 import logging
 import os
@@ -37,7 +38,7 @@ import sys
 import tempfile
 
 from pathlib import Path
-from typing import Dict, Optional, Protocol
+from typing import Dict, Optional, Protocol, Union
 
 # Enforce CPU-only TensorFlow/DeepFace and legacy Keras before importing DeepFace.
 os.environ.setdefault("CUDA_VISIBLE_DEVICES", "-1")
@@ -76,7 +77,42 @@ IMAGE_EXTENSIONS = {
     ".jpg",
     ".jpeg",
     ".png",
+    ".heic",
+    ".heif",
 }
+
+HEIF_EXTENSIONS = {".heic", ".heif"}
+
+
+def _load_roster_safe() -> Dict[str, Dict[str, str]]:
+    try:
+        from config.loader import load_student_roster
+
+        return load_student_roster()
+    except Exception:
+        return {}
+
+
+def _load_image_input(image_path: Path, max_dim: int = 1280) -> Union[str, np.ndarray]:
+    """Return file path for standard images, or EXIF-transposed BGR ndarray for HEIC/HEIF."""
+    if image_path.suffix.lower() not in HEIF_EXTENSIONS:
+        return str(image_path)
+
+    import pillow_heif
+    from PIL import Image, ImageOps
+
+    pillow_heif.register_heif_opener()
+    with Image.open(image_path) as img:
+        transposed = ImageOps.exif_transpose(img).convert("RGB")
+        w, h = transposed.size
+        if max(w, h) > max_dim:
+            scale = max_dim / float(max(w, h))
+            transposed = transposed.resize(
+                (max(1, int(round(w * scale))), max(1, int(round(h * scale)))),
+                Image.Resampling.LANCZOS,
+            )
+        rgb = np.asarray(transposed, dtype=np.uint8)
+    return rgb[:, :, ::-1].copy()
 
 
 # ============================================================
@@ -119,9 +155,22 @@ def l2_normalize_vector(vector: list[float]) -> list[float]:
 def parse_student_folder_name(
     folder_name: str,
     roll_map: Optional[Dict[str, str]] = None,
+    roster: Optional[Dict[str, Dict[str, str]]] = None,
 ) -> tuple[str, Optional[str]]:
-    """Extract (student_name, roll_number) from '<ROLL>_<NAME>' or an explicit roll map."""
+    """Extract (student_name, roll_number) from roster JSON, '<ROLL>_<NAME>', or roll map."""
     cleaned = folder_name.strip()
+
+    if roster:
+        for key, info in roster.items():
+            if not isinstance(info, dict):
+                continue
+            r_name = str(info.get("name", "")).strip()
+            r_roll = str(info.get("roll_number", "")).strip() or None
+            if cleaned.lower() == key.strip().lower() or (
+                r_name and cleaned.lower() == r_name.lower()
+            ):
+                return (r_name or cleaned), r_roll
+
     match = _ROLL_PREFIX_RE.match(cleaned)
     if match:
         roll_no, name = match.group(1).strip(), match.group(2).strip()
@@ -156,9 +205,25 @@ class BackendEmbeddingSync:
     ) -> None:
         import httpx
 
+        roster = _load_roster_safe()
         with self._client_cls(base_url=self.base_url, timeout=15.0) as client:
+            # Seed configured roster profiles first so empty-photo roster members still exist in Postgres.
+            for info in roster.values():
+                if not isinstance(info, dict):
+                    continue
+                r_name = str(info.get("name", "")).strip()
+                r_roll = str(info.get("roll_number", "")).strip()
+                if r_name and r_roll:
+                    try:
+                        client.register_student(name=r_name, roll_number=r_roll)
+                    except httpx.HTTPStatusError as exc:
+                        if exc.response.status_code != 400:
+                            raise
+
             for raw_key, vectors in registered_students.items():
-                student_name, roll_no = parse_student_folder_name(raw_key, self.roll_map)
+                student_name, roll_no = parse_student_folder_name(
+                    raw_key, self.roll_map, roster=roster
+                )
                 if not roll_no:
                     roll_no = f"ROLL_{student_name.upper().replace(' ', '_')}"
 
@@ -198,8 +263,9 @@ def generate_embedding(image_path: Path) -> list[float]:
     if not image_path.is_file():
         raise FileNotFoundError(f"Image file not found: {image_path}")
 
+    img_input = _load_image_input(image_path)
     results = DeepFace.represent(
-        img_path=str(image_path),
+        img_path=img_input,
         model_name=MODEL_NAME,
         detector_backend=DETECTOR_BACKEND,
         enforce_detection=True,
@@ -313,15 +379,23 @@ def register_students(
         key=lambda path: path.name.casefold(),
     )
 
+    roster = _load_roster_safe()
+
     for student_dir in student_directories:
 
-        student_name = student_dir.name.strip()
+        raw_folder = student_dir.name.strip()
 
-        if not student_name:
+        if not raw_folder:
             logger.warning("Skipping folder with empty student name.")
             continue
 
-        logger.info("Processing student: %s", student_name)
+        student_name, roster_roll = parse_student_folder_name(raw_folder, roster=roster)
+        logger.info(
+            "Processing student: %s (folder=%s, roll=%s)",
+            student_name,
+            raw_folder,
+            roster_roll or "auto",
+        )
 
         student_embeddings: list[list[float]] = []
 
@@ -337,8 +411,9 @@ def register_students(
 
         if not image_paths:
             logger.warning(
-                "No supported images found for %s.",
+                "No supported images found for %s (folder=%s).",
                 student_name,
+                raw_folder,
             )
             continue
 
@@ -527,8 +602,38 @@ if __name__ == "__main__":
         format="%(asctime)s | %(levelname)s | %(message)s",
     )
 
+    parser = argparse.ArgumentParser(description="MCMT Student Face Registration")
+    parser.add_argument(
+        "--data-dir",
+        type=str,
+        default=os.getenv("MCMT_FACE_DATA_DIR", r"C:\projects\mcmt\data\Face_Data"),
+        help="Directory containing student face photo folders",
+    )
+    parser.add_argument(
+        "--embeddings-file",
+        type=str,
+        default=str(EMBEDDINGS_FILE),
+        help="Destination registered_embeddings.json path",
+    )
+    parser.add_argument(
+        "--no-sync",
+        action="store_true",
+        help="Skip syncing enrolled students/vectors to FastAPI + Qdrant",
+    )
+    cli_args = parser.parse_args()
+
+    sync_enabled = (
+        not cli_args.no_sync
+        and os.getenv("MCMT_SYNC_BACKEND", "true").strip().lower() != "false"
+    )
+    sync_backend = BackendEmbeddingSync() if sync_enabled else None
+
     try:
-        register_students()
+        register_students(
+            students_dir=Path(cli_args.data_dir),
+            embeddings_file=Path(cli_args.embeddings_file),
+            backend_sync=sync_backend,
+        )
 
     except Exception:
         logger.exception("Student registration failed.")

@@ -390,8 +390,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--cost-threshold",
         type=float,
-        default=0.45,
-        help="Maximum combined Hungarian match cost (default: 0.45)",
+        default=0.55,
+        help="Maximum combined Hungarian match cost (default: 0.55)",
     )
     parser.add_argument(
         "--similarity-threshold",

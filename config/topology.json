@@ -7,7 +7,7 @@
       "model": "osnet_x1_0_256d",
       "dimension": 256,
       "metric": "COSINE",
-      "similarity_threshold": 0.75,
+      "similarity_threshold": 0.72,
       "l2_normalized": true
     },
     "face": {
@@ -31,6 +31,8 @@
         "y": 0.0
       },
       "aliases": [
+        "Cam_1_Classroom",
+        "cam_1_classroom",
         "Cam_01_Classroom_Entrance",
         "Cam_01_Entrance",
         "classroom_entrance",
@@ -39,13 +41,13 @@
       "adjacent_cameras": [
         {
           "target": "Cam_02_Corridor",
-          "min_transition_sec": 5.0,
-          "max_transition_sec": 120.0
+          "min_transition_sec": 10.0,
+          "max_transition_sec": 360.0
         },
         {
-          "target": "Cam_03_Cafeteria",
+          "target": "Cam_03_Elevator",
           "min_transition_sec": 15.0,
-          "max_transition_sec": 180.0
+          "max_transition_sec": 480.0
         }
       ]
     },
@@ -58,42 +60,48 @@
         "y": 0.0
       },
       "aliases": [
+        "Cam_2_Corridor",
+        "cam_2_corridor",
         "BSN_Block"
       ],
       "adjacent_cameras": [
         {
           "target": "Cam_01_Classroom",
-          "min_transition_sec": 5.0,
-          "max_transition_sec": 120.0
+          "min_transition_sec": 10.0,
+          "max_transition_sec": 360.0
         },
         {
-          "target": "Cam_03_Cafeteria",
-          "min_transition_sec": 5.0,
-          "max_transition_sec": 120.0
+          "target": "Cam_03_Elevator",
+          "min_transition_sec": 10.0,
+          "max_transition_sec": 360.0
         }
       ]
     },
     {
-      "id": "Cam_03_Cafeteria",
-      "role": "cafeteria_destination",
+      "id": "Cam_03_Elevator",
+      "role": "elevator_destination",
       "source": "",
       "location": {
         "x": 35.0,
         "y": 28.0
       },
       "aliases": [
+        "Cam_3_Elevator",
+        "Cam_03_Elevator",
+        "cam_3_elevator",
+        "Cam_03_Cafeteria",
         "CV_Raman_Block"
       ],
       "adjacent_cameras": [
         {
           "target": "Cam_02_Corridor",
-          "min_transition_sec": 5.0,
-          "max_transition_sec": 120.0
+          "min_transition_sec": 10.0,
+          "max_transition_sec": 360.0
         },
         {
           "target": "Cam_01_Classroom",
           "min_transition_sec": 15.0,
-          "max_transition_sec": 180.0
+          "max_transition_sec": 480.0
         }
       ]
     }

@@ -71,3 +71,4 @@ class IdentityAnchorRequest(BaseModel):
     camera_id: str = "Cam_01_Classroom"
     timestamp: float
     window_seconds: float = 15.0
+    face_bbox: Optional[List[int]] = None

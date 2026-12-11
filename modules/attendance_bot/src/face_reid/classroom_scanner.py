@@ -28,11 +28,13 @@ from __future__ import annotations
 # STANDARD LIBRARY
 # ============================================================
 
+import argparse
 import json
 import logging
 import math
 import os
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Union
 
@@ -868,18 +870,23 @@ class FaceRecognizer:
                 norm_vec = (vector / float(np.linalg.norm(vector))).tolist()
                 resp = httpx.post(
                     f"{self.api_base_url}/api/v1/attendance/face/search",
-                    json={"face_vector": norm_vec, "threshold": self.threshold, "limit": 2},
+                    json={"face_vector": norm_vec, "threshold": self.threshold, "limit": 10},
                     timeout=5.0,
                 )
                 if resp.is_success:
                     matches = resp.json().get("matches", [])
                     if matches:
                         best_m = matches[0]
+                        best_name = str(best_m.get("student_name", "Unknown"))
                         best_score = float(best_m.get("score", 0.0))
-                        if len(matches) > 1 and matches[1].get("student_name") != best_m.get("student_name"):
-                            if (best_score - float(matches[1].get("score", 0.0))) < self.ambiguity_margin:
-                                return ("Unknown", best_score)
-                        return (str(best_m.get("student_name", "Unknown")), best_score)
+                        for alt in matches[1:]:
+                            alt_name = str(alt.get("student_name", "Unknown"))
+                            if alt_name != best_name:
+                                if (best_score - float(alt.get("score", 0.0))) < self.ambiguity_margin:
+                                    return ("Unknown", best_score)
+                                break
+                        return (best_name, best_score)
+                    return ("Unknown", 0.0)
             except Exception as exc:
                 logger.warning("Qdrant face search failed; falling back if local store exists: %s", exc)
             if self.embedding_store is None or not self.embedding_store.embeddings:
@@ -979,6 +986,13 @@ class ClassroomScanner:
         frame_skip: int = FRAME_SKIP,
         camera_id: str = CAMERA_ID,
         max_read_failures: int = MAX_CONSECUTIVE_READ_FAILURES,
+        base_timestamp: Optional[float] = None,
+        headless: bool = False,
+        vision_target_dims: tuple[int, int] = (640, 640),
+        save_annotated: Optional[str] = None,
+        window_title: str = "Cam_01_Classroom - Face Attendance",
+        window_resizable: bool = False,
+        vision_gated: bool = False,
     ) -> None:
 
         self.attendance_manager = (
@@ -991,9 +1005,17 @@ class ClassroomScanner:
 
         self.frame_skip = frame_skip
 
-        self.camera_id = camera_id
+        self.camera_id = resolve_camera_id(camera_id)
 
         self.max_read_failures = max_read_failures
+        self.base_timestamp = base_timestamp
+        self.headless = headless
+        self.vision_target_dims = vision_target_dims
+        self.save_annotated = save_annotated
+        self.window_title = window_title
+        self.window_resizable = window_resizable
+        self.vision_gated = vision_gated
+        self._anchored_students: set[str] = set()
 
         if frame_skip < 1:
 
@@ -1181,10 +1203,55 @@ class ClassroomScanner:
     # PROCESS RECOGNITION RESULT
     # ========================================================
 
+    def _ensure_anchored_after_skip(
+        self,
+        student_name: str,
+        timestamp: Optional[datetime],
+        face_bbox: Optional[list[int]],
+    ) -> None:
+        if student_name in self._anchored_students:
+            return
+        backend_client = getattr(self.attendance_manager, "backend_client", None)
+        if backend_client is None or not hasattr(backend_client, "_resolve_roll_number"):
+            return
+        base_url = getattr(backend_client, "base_url", "")
+        if "testserver" in base_url or "mock" in base_url:
+            return
+        try:
+            import httpx
+
+            roll_no = backend_client._resolve_roll_number(student_name, None)
+            ts_val = (
+                float(timestamp.timestamp())
+                if timestamp is not None
+                else float(datetime.now(timezone.utc).timestamp())
+            )
+            body: dict = {
+                "student_name": student_name,
+                "student_roll_no": roll_no,
+                "camera_id": resolve_camera_id(self.camera_id),
+                "timestamp": ts_val,
+                "window_seconds": 15.0,
+            }
+            if face_bbox is not None and len(face_bbox) == 4:
+                body["face_bbox"] = [int(v) for v in face_bbox]
+            resp = httpx.post(f"{base_url}/api/v1/tracking/anchor", json=body, timeout=5.0)
+            if resp.is_success and resp.json().get("status") == "anchored":
+                self._anchored_students.add(student_name)
+                logger.info(
+                    "Identity anchor retry succeeded | student=%s | resp=%s",
+                    student_name,
+                    resp.json(),
+                )
+        except Exception as exc:
+            logger.debug("Anchor retry failed for %s: %s", student_name, exc)
+
     def process_recognition(
         self,
         student_name: str,
         confidence: float,
+        timestamp: Optional[datetime] = None,
+        face_bbox: Optional[list[int]] = None,
     ) -> None:
         """
         Process a successful recognition.
@@ -1223,13 +1290,18 @@ class ClassroomScanner:
         # ====================================================
 
         try:
+            mark_kwargs: dict = {
+                "student_name": student_name,
+                "confidence": confidence,
+                "camera_id": self.camera_id,
+            }
+            if timestamp is not None:
+                mark_kwargs["timestamp"] = timestamp
+            if face_bbox is not None:
+                mark_kwargs["face_bbox"] = face_bbox
 
             attendance_recorded = (
-                self.attendance_manager.mark_attendance(
-                    student_name=student_name,
-                    confidence=confidence,
-                    camera_id=self.camera_id,
-                )
+                self.attendance_manager.mark_attendance(**mark_kwargs)
             )
 
 
@@ -1244,6 +1316,11 @@ class ClassroomScanner:
                     self.camera_id,
                     confidence,
                 )
+                self._ensure_anchored_after_skip(
+                    student_name=student_name,
+                    timestamp=timestamp,
+                    face_bbox=face_bbox,
+                )
 
             else:
 
@@ -1252,6 +1329,11 @@ class ClassroomScanner:
                     "student=%s | "
                     "reason=already_marked_within_ttl",
                     student_name,
+                )
+                self._ensure_anchored_after_skip(
+                    student_name=student_name,
+                    timestamp=timestamp,
+                    face_bbox=face_bbox,
                 )
 
 
@@ -1266,9 +1348,89 @@ class ClassroomScanner:
             )
 
 
+    def _scale_face_area_to_vision(
+        self,
+        facial_area: dict,
+        frame_w: int,
+        frame_h: int,
+    ) -> Optional[list[int]]:
+        if not isinstance(facial_area, dict) or frame_w <= 0 or frame_h <= 0:
+            return None
+        try:
+            x = float(facial_area.get("x", 0))
+            y = float(facial_area.get("y", 0))
+            w = float(facial_area.get("w", 0))
+            h = float(facial_area.get("h", 0))
+        except (TypeError, ValueError):
+            return None
+        if w <= 0 or h <= 0:
+            return None
+        vw, vh = self.vision_target_dims
+        return [
+            int(round(x * vw / frame_w)),
+            int(round(y * vh / frame_h)),
+            int(round((x + w) * vw / frame_w)),
+            int(round((y + h) * vh / frame_h)),
+        ]
+
     # ========================================================
     # MAIN SCANNER LOOP
     # ========================================================
+
+    def _fetch_gated_frame_indices(self, video_fps: float, total_frames: int) -> Optional[list[int]]:
+        """Query Vision tracklet timestamps in Qdrant so CPU RetinaFace skips empty frames."""
+        if not self.vision_gated or self.base_timestamp is None or total_frames <= 0:
+            return None
+        backend_client = getattr(self.attendance_manager, "backend_client", None)
+        base_url = getattr(backend_client, "base_url", get_api_base_url())
+        try:
+            import httpx
+
+            resp = httpx.get(
+                f"{base_url}/api/v1/tracking/unassociated",
+                params={"limit": 2000, "include_vectors": False},
+                timeout=8.0,
+            )
+            if not resp.is_success:
+                return None
+            tracklets = resp.json().get("tracklets", [])
+            cam_times = sorted(
+                float(t["payload"]["timestamp"])
+                for t in tracklets
+                if (t.get("payload") or {}).get("camera_id") == self.camera_id
+                and (t.get("payload") or {}).get("timestamp") is not None
+            )
+            if not cam_times:
+                return None
+
+            # Merge into contiguous [t-1.0, t+1.0] active windows sampled every ~0.75s
+            windows: list[tuple[float, float]] = []
+            for ts in cam_times:
+                s = max(0.0, (ts - self.base_timestamp) - 1.0)
+                e = max(s, (ts - self.base_timestamp) + 1.0)
+                if windows and s <= windows[-1][1] + 1.0:
+                    windows[-1] = (windows[-1][0], max(windows[-1][1], e))
+                else:
+                    windows.append((s, e))
+
+            indices: list[int] = []
+            step_sec = 0.75
+            for s, e in windows:
+                t = s
+                while t <= e:
+                    fidx = int(round(t * video_fps))
+                    if 0 <= fidx < total_frames and (not indices or fidx > indices[-1]):
+                        indices.append(fidx)
+                    t += step_sec
+            logger.info(
+                "Vision-gated scan enabled | active_windows=%d | target_frames=%d",
+                len(windows),
+                len(indices),
+            )
+            return indices or None
+        except Exception as exc:
+            logger.warning("Vision-gated timestamp lookup failed; using full scan: %s", exc)
+            return None
 
     def run(
         self,
@@ -1285,6 +1447,29 @@ class ClassroomScanner:
         if self.cap is None:
             self.open()
 
+        is_video_file = isinstance(self.camera_source, str) and Path(self.camera_source).is_file()
+        video_fps = 30.0
+        if is_video_file and self.cap is not None:
+            raw_fps = float(self.cap.get(cv2.CAP_PROP_FPS) or 0.0)
+            if raw_fps > 0.0:
+                video_fps = raw_fps
+
+        writer = None
+        if self.save_annotated and is_video_file:
+            out_path = Path(self.save_annotated)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_fps = max(1.0, video_fps / max(1, self.frame_skip))
+            writer = cv2.VideoWriter(
+                str(out_path),
+                cv2.VideoWriter_fourcc(*"mp4v"),
+                out_fps,
+                (1280, 720),
+            )
+
+        if not self.headless and self.window_resizable:
+            cv2.namedWindow(self.window_title, cv2.WINDOW_NORMAL)
+            cv2.resizeWindow(self.window_title, 960, 540)
+
         logger.info("Classroom scanner started.")
         logger.info(
             "Recognition threshold: %.2f",
@@ -1295,109 +1480,236 @@ class ClassroomScanner:
         logger.info("Press 'q' to stop the scanner.")
 
         consecutive_failures = 0
+        gated_indices = (
+            self._fetch_gated_frame_indices(
+                video_fps=video_fps,
+                total_frames=int(self.cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0),
+            )
+            if is_video_file and self.cap is not None
+            else None
+        )
+        gated_cursor = 0
 
-        while True:
-            if self.cap is None:
-                logger.error("Camera is not initialized.")
-                break
-
-            success, frame = self.cap.read()
-
-            if not success or frame is None:
-                consecutive_failures += 1
-                logger.warning(
-                    "Failed to read frame from camera (%d/%d).",
-                    consecutive_failures,
-                    self.max_read_failures,
-                )
-
-                if consecutive_failures >= self.max_read_failures:
-                    logger.error(
-                        "Reached maximum consecutive camera read failures (%d). "
-                        "Stopping scanner.",
-                        self.max_read_failures,
-                    )
+        try:
+            while True:
+                if self.cap is None:
+                    logger.error("Camera is not initialized.")
                     break
 
-                # Attempt reconnect for RTSP streams on transient failure.
-                if (
-                    isinstance(self.camera_source, str)
-                    and self.camera_source.lower().startswith("rtsp://")
-                ):
-                    try:
-                        self.cap.release()
-                        self.cap = None
-                        self.open()
-                    except Exception as exc:
+                if gated_indices is not None:
+                    if gated_cursor >= len(gated_indices):
+                        logger.info("Completed all %d vision-gated frames.", len(gated_indices))
+                        break
+                    target_idx = gated_indices[gated_cursor]
+                    gated_cursor += 1
+                    self.cap.set(cv2.CAP_PROP_POS_FRAMES, target_idx)
+                    success, frame = self.cap.read()
+                    if not success or frame is None:
+                        continue
+                    frame_idx = target_idx
+                    self.frame_count = target_idx + 1
+                else:
+                    if is_video_file and (self.frame_count + 1) % self.frame_skip != 0:
+                        if not self.cap.grab():
+                            logger.info("End of video file reached (%s).", self.camera_source)
+                            break
+                        self.frame_count += 1
+                        continue
+
+                    success, frame = self.cap.read()
+
+                    if not success or frame is None:
+                        if is_video_file:
+                            logger.info("End of video file reached (%s).", self.camera_source)
+                            break
+
+                        consecutive_failures += 1
                         logger.warning(
-                            "RTSP reconnect attempt failed: %s",
-                            exc,
+                            "Failed to read frame from camera (%d/%d).",
+                            consecutive_failures,
+                            self.max_read_failures,
                         )
 
-                continue
+                        if consecutive_failures >= self.max_read_failures:
+                            logger.error(
+                                "Reached maximum consecutive camera read failures (%d). "
+                                "Stopping scanner.",
+                                self.max_read_failures,
+                            )
+                            break
 
-            consecutive_failures = 0
-            self.frame_count += 1
+                        # Attempt reconnect for RTSP streams on transient failure.
+                        if (
+                            isinstance(self.camera_source, str)
+                            and self.camera_source.lower().startswith("rtsp://")
+                        ):
+                            try:
+                                self.cap.release()
+                                self.cap = None
+                                self.open()
+                            except Exception as exc:
+                                logger.warning(
+                                    "RTSP reconnect attempt failed: %s",
+                                    exc,
+                                )
 
-            # Process only every Nth frame.
-            if self.frame_count % self.frame_skip == 0:
-                detected_faces = recognizer.generate_embeddings(frame)
+                        continue
 
-                # Replace previous detections with results from this
-                # processed frame. An empty list clears old boxes.
-                self.last_results = []
+                    consecutive_failures = 0
+                    frame_idx = self.frame_count
+                    self.frame_count += 1
 
-                for face in detected_faces:
-                    student_name, confidence = recognizer.recognize(
-                        face["embedding"]
+                proc_frame = frame
+                if is_video_file and isinstance(frame, np.ndarray) and frame.ndim >= 2:
+                    fh, fw = frame.shape[:2]
+                    if max(fw, fh) > 1920:
+                        scale = 1920.0 / float(max(fw, fh))
+                        proc_frame = cv2.resize(
+                            frame,
+                            (max(1, int(round(fw * scale))), max(1, int(round(fh * scale)))),
+                        )
+
+                # Process only every Nth frame (or every vision-gated frame).
+                if gated_indices is not None or self.frame_count % self.frame_skip == 0:
+                    detected_faces = recognizer.generate_embeddings(proc_frame)
+
+                    proc_h, proc_w = (
+                        proc_frame.shape[:2]
+                        if isinstance(proc_frame, np.ndarray) and proc_frame.ndim >= 2
+                        else (0, 0)
+                    )
+                    event_ts = (
+                        datetime.fromtimestamp(
+                            self.base_timestamp + (frame_idx / video_fps),
+                            tz=timezone.utc,
+                        )
+                        if self.base_timestamp is not None
+                        else None
                     )
 
-                    result = {
-                        "student_name": student_name,
-                        "confidence": confidence,
-                        "facial_area": face["facial_area"],
-                    }
+                    # Replace previous detections with results from this
+                    # processed frame. An empty list clears old boxes.
+                    self.last_results = []
 
-                    self.last_results.append(result)
+                    for face in detected_faces:
+                        student_name, confidence = recognizer.recognize(
+                            face["embedding"]
+                        )
 
-                    # AttendanceManager handles duplicate prevention.
-                    self.process_recognition(
-                        student_name=student_name,
-                        confidence=confidence,
+                        result = {
+                            "student_name": student_name,
+                            "confidence": confidence,
+                            "facial_area": face["facial_area"],
+                        }
+
+                        self.last_results.append(result)
+
+                        vision_face_bbox = (
+                            self._scale_face_area_to_vision(
+                                face["facial_area"], proc_w, proc_h
+                            )
+                            if is_video_file or self.base_timestamp is not None
+                            else None
+                        )
+
+                        # AttendanceManager handles duplicate prevention.
+                        self.process_recognition(
+                            student_name=student_name,
+                            confidence=confidence,
+                            timestamp=event_ts,
+                            face_bbox=vision_face_bbox,
+                        )
+
+                    logger.info(
+                        "Processed frame %d | faces_detected=%d",
+                        self.frame_count,
+                        len(detected_faces),
                     )
 
-                logger.info(
-                    "Processed frame %d | faces_detected=%d",
-                    self.frame_count,
-                    len(detected_faces),
-                )
+                if not self.headless or writer is not None:
+                    # Draw every face result from the latest processed frame.
+                    for result in self.last_results:
+                        self.draw_result(
+                            frame=proc_frame,
+                            student_name=result["student_name"],
+                            confidence=result["confidence"],
+                            facial_area=result["facial_area"],
+                        )
 
-            # Draw every face result from the latest processed frame.
-            for result in self.last_results:
-                self.draw_result(
-                    frame=frame,
-                    student_name=result["student_name"],
-                    confidence=result["confidence"],
-                    facial_area=result["facial_area"],
-                )
+                    if writer is not None:
+                        out_frame = proc_frame
+                        if proc_frame.shape[1] != 1280 or proc_frame.shape[0] != 720:
+                            out_frame = cv2.resize(proc_frame, (1280, 720))
+                        writer.write(out_frame)
 
-            cv2.imshow(WINDOW_NAME, frame)
+                    if not self.headless:
+                        win = self.window_title if self.window_resizable else WINDOW_NAME
+                        cv2.imshow(win, proc_frame)
 
-            key = cv2.waitKey(1) & 0xFF
+                        key = cv2.waitKey(1) & 0xFF
 
-            if key == ord("q"):
-                logger.info("Scanner stop requested.")
-                break
+                        if key == ord("q"):
+                            logger.info("Scanner stop requested.")
+                            break
+        finally:
+            if writer is not None:
+                writer.release()
 
 
 # ============================================================
 # APPLICATION ENTRY POINT
 # ============================================================
 
-def main() -> None:
+def parse_cli_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="MCMT Classroom Face Recognition Scanner")
+    parser.add_argument(
+        "--source",
+        type=str,
+        default=None,
+        help="Optional video file path, webcam index, or RTSP stream URL",
+    )
+    parser.add_argument(
+        "--camera-id",
+        type=str,
+        default=None,
+        help="Canonical or alias camera ID (defaults to CAMERA_ID / Cam_01_Classroom)",
+    )
+    parser.add_argument(
+        "--base-timestamp",
+        type=float,
+        default=None,
+        help="Optional UTC Unix epoch start timestamp for synchronized video playback",
+    )
+    parser.add_argument(
+        "--headless",
+        action="store_true",
+        help="Run headless without OpenCV imshow window",
+    )
+    parser.add_argument(
+        "--frame-skip",
+        type=int,
+        default=None,
+        help="Process every Nth frame (default from FRAME_SKIP env or 5)",
+    )
+    parser.add_argument(
+        "--save-annotated",
+        type=str,
+        default=None,
+        help="Optional output path for annotated .mp4 playback copy",
+    )
+    parser.add_argument(
+        "--vision-gated",
+        action="store_true",
+        help="Query backend unassociated timestamps to scan only active person frames at 1080p",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: Optional[list[str]] = None) -> None:
     """
     Application entry point.
     """
+    args = parse_cli_args(argv)
 
     logging.basicConfig(
         level=logging.INFO,
@@ -1449,11 +1761,21 @@ def main() -> None:
     # 4. Create scanner
     # ========================================================
 
+    effective_source = args.source if args.source is not None else CAMERA_SOURCE
+    effective_cam_id = resolve_camera_id(args.camera_id) if args.camera_id else CAMERA_ID
+    effective_skip = args.frame_skip if args.frame_skip is not None else FRAME_SKIP
+
     scanner = ClassroomScanner(
         attendance_manager=attendance_manager,
-        camera_source=CAMERA_SOURCE,
-        frame_skip=FRAME_SKIP,
-        camera_id=CAMERA_ID,
+        camera_source=effective_source,
+        frame_skip=effective_skip,
+        camera_id=effective_cam_id,
+        base_timestamp=args.base_timestamp,
+        headless=args.headless,
+        save_annotated=args.save_annotated,
+        window_title=f"{effective_cam_id} - Face Attendance",
+        window_resizable=True,
+        vision_gated=args.vision_gated,
     )
 
 

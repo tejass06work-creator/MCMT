@@ -25,12 +25,24 @@ Keep MCMT isolated on ports `8001` (FastAPI), `5433` (PostgreSQL), `6333` (Qdran
 
 ## 2. Live Demo Flow
 
+### Option A: 100% Live 4-Person Dataset + 3-Camera OpenCV Playback (Jury Command)
+
+Run the complete end-to-end live pipeline on the real `Face_Data` photos and `Cam_1_Classroom.MOV`, `Cam_2_Corridor.MOV`, and `Cam_3_Elevator.MOV` clips with live annotated OpenCV windows (press `q` in any window if you want to skip forward early):
+
+```powershell
+.\scripts\run_live_dataset.ps1 -ResetData
+```
+
+*(Add `-Headless` to run without OpenCV windows, `-SkipRegister` to reuse already-enrolled `registered_embeddings.json` + Postgres/Qdrant faces, or `-StartBot` if `TELEGRAM_BOT_TOKEN` is configured in `.env`.)*
+
+### Option B: Dashboard & Offline Interactive Review (`http://localhost:8001/dashboard`)
+
 1. **Open the Offline Dashboard:** Navigate to `http://localhost:8001/dashboard`.
-   - Point out live service health pills (`Postgres`, `Qdrant`, `Redis`), the 3-camera topology SVG (`Cam_01_Classroom` → `Cam_02_Corridor` → `Cam_03_Cafeteria`), Live Presence Feed, NLP Search Bot, and Attendance Register.
+   - Point out live service health pills (`Postgres`, `Qdrant`, `Redis`), the 3-camera topology SVG (`Cam_01_Classroom` → `Cam_02_Corridor` → `Cam_03_Elevator`), Live Presence Feed, NLP Search Bot, and Attendance Register.
 2. **One-Click Fallback Demo (`Run Live Demo` button):**
    - Click **Run Live Demo** (`POST /api/v1/demo/simulate`) if no live camera feed is attached.
-   - Watch the dashboard update automatically over ~6 seconds as `Arjun` registers attendance at `Cam_01_Classroom`, transitions to `Cam_02_Corridor`, and reaches `Cam_03_Cafeteria`.
-   - Inspect the reconstructed horizontal path in **Global Trajectory Reconstructor** (`Cam_01_Classroom → Cam_02_Corridor → Cam_03_Cafeteria`) and export attendance CSV if requested.
+   - Watch the dashboard update automatically over ~6 seconds as `Arjun` registers attendance at `Cam_01_Classroom`, transitions to `Cam_02_Corridor`, and reaches `Cam_03_Elevator`.
+   - Inspect the reconstructed horizontal path in **Global Trajectory Reconstructor** (`Cam_01_Classroom → Cam_02_Corridor → Cam_03_Elevator`) and export attendance CSV if requested.
 3. **Interactive Query Bot:**
    - In the dashboard NLP widget (or Telegram if `-StartBot` is running), ask:
      - `Where is Arjun?` → returns `Cam_03_Cafeteria`
