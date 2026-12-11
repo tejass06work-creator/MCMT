@@ -6,6 +6,8 @@
   let refreshTimer = null;
   let allAttendanceLogs = [];
   let filteredAttendanceLogs = [];
+  let allLiveLocations = [];
+  let latestStudents = [];
 
   const el = {
     pgPill: document.getElementById("health-postgres"),
@@ -28,6 +30,8 @@
     chatLog: document.getElementById("chat-log"),
     chatForm: document.getElementById("chat-form"),
     chatInput: document.getElementById("chat-input"),
+    namedOnlyToggle: document.getElementById("named-only-toggle"),
+    presenceCounts: document.getElementById("presence-counts"),
     presenceList: document.getElementById("presence-list"),
     attendanceFilter: document.getElementById("attendance-filter"),
     attendanceTbody: document.getElementById("attendance-tbody"),
@@ -133,9 +137,17 @@
     el.topologyTimestamp.textContent = `Updated: ${new Date().toLocaleTimeString("en-IN")}`;
   }
 
-  function renderPresenceFeed(locations) {
+  function isAnonymousTrack(loc) {
+    return /^GID_/i.test(String((loc && loc.student_name) || "").trim());
+  }
+
+  function renderPresenceFeed(locations, namedOnly = true, hiddenAnonCount = 0) {
     if (!locations.length) {
-      el.presenceList.innerHTML = '<div class="empty-state">No active live locations in Redis yet.</div>';
+      if (namedOnly && hiddenAnonCount > 0) {
+        el.presenceList.innerHTML = `<div class="empty-state">No named students currently tracked (${hiddenAnonCount} anonymous track(s) hidden).</div>`;
+      } else {
+        el.presenceList.innerHTML = '<div class="empty-state">No active live locations in Redis yet.</div>';
+      }
       return;
     }
 
@@ -355,6 +367,20 @@
     URL.revokeObjectURL(url);
   }
 
+  function renderFilteredLiveState() {
+    const namedOnly = el.namedOnlyToggle ? el.namedOnlyToggle.checked : true;
+    const namedLocations = allLiveLocations.filter((loc) => !isAnonymousTrack(loc));
+    const anonCount = allLiveLocations.length - namedLocations.length;
+    if (el.presenceCounts) {
+      el.presenceCounts.textContent = `${namedLocations.length} named \u00b7 ${anonCount} anonymous`;
+    }
+
+    const visibleLocations = namedOnly ? namedLocations : allLiveLocations;
+    renderTopology(visibleLocations);
+    renderPresenceFeed(visibleLocations, namedOnly, anonCount);
+    populateStudentSelect(latestStudents, visibleLocations);
+  }
+
   async function refreshDashboard() {
     const [healthRes, liveRes, logsRes, studentsRes, unassocRes] = await Promise.allSettled([
       fetchJson("/health"),
@@ -370,20 +396,18 @@
       renderHealth(healthRes.reason.data);
     }
 
-    const locations = liveRes.status === "fulfilled" ? liveRes.value.locations || [] : [];
     if (liveRes.status === "fulfilled") {
-      el.kpiActive.textContent = String(liveRes.value.active_count ?? locations.length);
-      renderTopology(locations);
-      renderPresenceFeed(locations);
+      allLiveLocations = liveRes.value.locations || [];
+      el.kpiActive.textContent = String(liveRes.value.active_count ?? allLiveLocations.length);
     }
 
-    const students = studentsRes.status === "fulfilled" && Array.isArray(studentsRes.value) ? studentsRes.value : [];
-    if (studentsRes.status === "fulfilled") {
-      el.kpiStudents.textContent = String(students.length);
+    if (studentsRes.status === "fulfilled" && Array.isArray(studentsRes.value)) {
+      latestStudents = studentsRes.value;
+      el.kpiStudents.textContent = String(latestStudents.length);
     }
 
     if (liveRes.status === "fulfilled" || studentsRes.status === "fulfilled") {
-      populateStudentSelect(students, locations);
+      renderFilteredLiveState();
     }
 
     if (logsRes.status === "fulfilled" && Array.isArray(logsRes.value)) {
@@ -460,6 +484,9 @@
   el.chatForm.addEventListener("submit", handleBotQuery);
   el.attendanceFilter.addEventListener("input", renderAttendanceTable);
   el.exportCsvBtn.addEventListener("click", exportAttendanceCsv);
+  if (el.namedOnlyToggle) {
+    el.namedOnlyToggle.addEventListener("change", renderFilteredLiveState);
+  }
 
   // Initial load
   refreshDashboard();

@@ -192,6 +192,14 @@
               <h2 class="panel-title">Live Presence Feed</h2>
               <p class="panel-subtitle">Active Redis locations (synced to PostgreSQL every 5s)</p>
             </div>
+
+            <div class="presence-controls">
+              <span id="presence-counts" class="presence-counts">0 named &middot; 0 anonymous</span>
+              <label class="toggle-pill" for="named-only-toggle">
+                <input id="named-only-toggle" type="checkbox" checked />
+                <span>Named students only</span>
+              </label>
+            </div>
           </div>
 
           <div id="presence-list" class="presence-list">

@@ -54,7 +54,7 @@ class OSNetExtractor:
 
         if self.use_fp16:
             self.model.half()
-            self.projector.half()
+        # Keep 512->256 orthogonal projector in float32 for cosine precision
 
         # Standard Re-ID normalization
         self.transform = transforms.Compose(
@@ -107,12 +107,12 @@ class OSNetExtractor:
         if self.use_fp16:
             tensor = tensor.half()
 
-        with torch.no_grad():
+        with torch.inference_mode():
             features_512 = self.model(tensor)
-            features_256 = self.projector(features_512)
-            # L2 normalize in float32 for numerical precision
+            # Cast backbone features to float32 before 512->256 projection and L2 norm
+            features_256 = self.projector(features_512.float())
             normalized_features = torch.nn.functional.normalize(
-                features_256.float(), p=2, dim=1
+                features_256, p=2, dim=1
             )
 
         arr = normalized_features.squeeze(0).cpu().numpy()

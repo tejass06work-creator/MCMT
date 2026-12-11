@@ -67,16 +67,17 @@ class PersonDetector:
         Returns:
             Ultralytics Results object.
         """
-        results = self.model.track(
-            source=frame,
-            persist=True,
-            tracker="bytetrack.yaml",
-            classes=[self.person_class_id],
-            conf=self.conf_thresh,
-            iou=self.iou_thresh,
-            imgsz=self.imgsz,
-            device=self.device,
-            quantize="fp16" if self.use_fp16 else None,
-            verbose=False,
-        )
+        with torch.inference_mode():
+            results = self.model.track(
+                source=frame,
+                persist=True,
+                tracker="bytetrack.yaml",
+                classes=[self.person_class_id],
+                conf=self.conf_thresh,
+                iou=self.iou_thresh,
+                imgsz=self.imgsz,
+                device=self.device,
+                quantize="fp16" if self.use_fp16 else None,
+                verbose=False,
+            )
         return results[0]

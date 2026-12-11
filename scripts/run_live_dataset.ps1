@@ -10,6 +10,12 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+if ($ResetData -and $SkipRegister) {
+    Write-Host "[!] Error: -ResetData clears 'students' and 'face_embeddings', so -SkipRegister cannot be combined with it." -ForegroundColor Red
+    Write-Host "    Run '.\scripts\run_live_dataset.ps1 -ResetData' alone for a clean enrollment + replay." -ForegroundColor Yellow
+    exit 1
+}
+
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $VisionPython = Join-Path $RepoRoot ".venv-vision\Scripts\python.exe"
 $BotPython = Join-Path $RepoRoot ".venv-bot\Scripts\python.exe"
